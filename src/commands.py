@@ -9,12 +9,14 @@ from typing import NamedTuple
 
 from chimerax.core.errors import UserError
 
-from .adapters.exporter import ExportOptions, export_figure
+from .adapters.exporter import ExportOptions, export_figure, quote_path
+from .adapters.lighting import preset_lighting, set_scene_lighting
 from .adapters.model_context import (
     CRITERIA,
     amino_chain_sequence,
     atom_points,
     backbone_atoms,
+    bfactor_limits,
     buried_area,
     cbeta_and_plddt,
     delta_sasa,
@@ -39,6 +41,7 @@ from .adapters.renderer import (
     focus_commands,
     hbond_commands,
     interaction_commands,
+    paint_residue_groups,
     palette_spec,
     render_preset,
     reset_commands,
@@ -47,10 +50,18 @@ from .core.affinity import CONTACT_CUTOFF, predict_affinity
 from .core.align import align_chains, relabel, residue_mapping
 from .core.blocks import KINDS as BLOCK_KINDS
 from .core.blocks import Block, block_name
-from .core.blocks import clear_commands as clear_block_commands
 from .core.blocks import define_commands as define_block_commands
-from .core.coloring import assign, build_scale, group_by_color
-from .core.confidence import build_report, interface_plddt, pdockq_score
+from .core.coloring import (
+    HYDROPATHY_SCALE,
+    SECONDARY_COLORS,
+    SECONDARY_KEY,
+    assign,
+    build_scale,
+    group_by_color,
+    hydropathy_value,
+    secondary_class,
+)
+from .core.confidence import build_report, interface_plddt, key_stops, pdockq_score
 from .core.ddg import (
     FORMATS as DDG_FORMATS,
 )
@@ -109,13 +120,21 @@ from .core.mmpbsa import (
 from .core.mmpbsa import by_residue as mmpbsa_by_residue
 from .core.mmpbsa import load as load_energies
 from .core.mmpbsa import ranked as ranked_energies
-from .core.pae import load_pae_matrix, pair_scores
-from .core.prediction import assess, find_pae_file, find_summary_file
+from .core.pae import load_pae_matrix, load_pair_scores
+from .core.prediction import (
+    KNOWN_PREDICTORS,
+    assess,
+    find_pae_file,
+    find_summary_file,
+    prediction_stem,
+)
 from .core.presets import BODY_GREY, NO_DATA, get_preset
 from .core.report import FORMATS, ReportData, render
 from .core.rmsf import FluctuationError
-from .core.rmsf import by_residue as rmsf_by_residue
 from .core.rmsf import load as load_rmsf
+from .core.rmsf import load_table as load_rmsf_table
+from .core.rmsf import place_blocks as place_rmsf_blocks
+from .core.summary import Summary
 from .core.summary import parse as parse_summary
 from .core.viewpoint import (
     cross,
@@ -142,9 +161,15 @@ class RecipeEntry:
     model: object = None  # weakref.ref to the ChimeraX model, or None
 
 
+class SummaryRead(NamedTuple):
+    report: Summary | None
+    error: str | None = None
+
+
 @dataclass
 class MolComposeState:
     interfaces: dict[str, InterfaceResult] = field(default_factory=dict)
+    appearance: dict[str, str] = field(default_factory=dict)
     interactions: dict[str, tuple] = field(default_factory=dict)
     ddg: dict[str, tuple] = field(default_factory=dict)
     # Per-residue end-point energies, already remapped onto the model's chains
@@ -156,12 +181,15 @@ class MolComposeState:
     # read under Generalized Born was labelled with the name of the other
     # method, on the colour key and in the hot-spot ranking.
     energy_method: dict[str, str] = field(default_factory=dict)
-    # Per-residue RMS fluctuation in Å, keyed (chain, number).
+    # Per-residue RMS fluctuation in Å, keyed by chain, number and insertion code.
     flexibility: dict[str, dict] = field(default_factory=dict)
     interface_params: dict[str, tuple[tuple[str, ...], tuple[str, ...], str, float]] = (
         field(default_factory=dict)
     )
     blocks: dict[str, tuple] = field(default_factory=dict)
+    interface_colors: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Keep explicitly chosen summaries for report export and chain-pair lookup.
+    prediction_summaries: dict[str, SummaryRead] = field(default_factory=dict)
     # Numbers a command computed, per model, so a view can show them without
     # having been the caller that ran it. The panel used to fill its result
     # tiles from each command's return value, which only the click that ran it
@@ -475,7 +503,10 @@ def residue_keys_as_text(mapping: dict) -> dict[str, float]:
     Session state keeps the tuple keys -- they are what the colouring and the
     sequence exporter index by, and they never leave the process.
     """
-    return {f"{chain}:{number}": value for (chain, number), value in mapping.items()}
+    return {
+        f"{key[0]}:{key[1]}{key[2] if len(key) == 3 else ''}": value
+        for key, value in mapping.items()
+    }
 
 
 def notify_state_changed(session, model_id: str | None = None) -> None:
@@ -678,8 +709,10 @@ def _drop_cache_from_another_structure(session, model) -> None:
         return
     if previous is not None:
         for cache in (
-            state.interfaces, state.interactions, state.ddg,
+            state.interfaces, state.interactions, state.ddg, state.appearance,
             state.interface_params, state.blocks, state.metrics, state.surveys,
+            state.interface_colors,
+            state.prediction_summaries, state.flexibility, state.energies, state.energy_method,
         ):
             cache.pop(model_id, None)
     try:
@@ -764,6 +797,27 @@ def _label_positions(model, interface):
     }
 
 
+def cmd_lighting(session, mode, *, return_json=False):
+    """Set the lighting for the shared ChimeraX view."""
+    mode = str(mode).lower()
+    if mode not in ("cel", "default"):
+        raise UserError(f"Lighting must be cel or default: {mode}")
+    set_scene_lighting(session, mode)
+    if mode == "cel":
+        from .lighting_state import CelLightingState
+
+        CelLightingState.register(session)
+    _record(session, f"molcompose lighting {mode}")
+    notify_state_changed(session)
+    session.logger.info(f"MolCompose scene lighting: {mode}")
+    return _json_result(mode, mode, return_json)
+
+
+def _applied_appearance(session, ref, name: str) -> None:
+    state_for(session).appearance[ref.model_id] = name
+    notify_state_changed(session, ref.model_id)
+
+
 def cmd_style(
     session,
     preset,
@@ -832,7 +886,7 @@ def cmd_style(
             )
         except ValueError as error:
             raise UserError(str(error)) from error
-        with _nested(session):
+        with _nested(session), preset_lighting(session):
             for command in commands:
                 _run(session, command)
         reference_text = ",".join(model_ref(item).model_id for item in reference_models)
@@ -846,6 +900,7 @@ def cmd_style(
             f"MolCompose applied preset {preset_obj.slug} v{preset_obj.version} "
             f"to {ref.model_id} with {len(reference_models)} reference structure(s)"
         )
+        _applied_appearance(session, ref, preset_obj.slug)
         return commands
     if references is not None or align is not None or partner is not None:
         raise UserError(
@@ -863,7 +918,7 @@ def cmd_style(
             confidence = build_report(plddt_values(model))
         except ValueError as error:
             raise UserError(str(error)) from error
-        with _nested(session):
+        with _nested(session), preset_lighting(session):
             commands = render_preset(
                 session, ref, preset_obj, interface,
                 runner=_run, confidence=confidence,
@@ -887,7 +942,7 @@ def cmd_style(
                 "no interface residue buries measurable surface, so there is "
                 "nothing for this preset to grade"
             )
-        with _nested(session):
+        with _nested(session), preset_lighting(session):
             commands = render_preset(
                 session, ref, preset_obj, interface, runner=_run, hotspots=hotspots
             )
@@ -928,7 +983,7 @@ def cmd_style(
             except UserError:
                 hotspots = None
         camera = _side_on_camera(model, preset_obj, interface)
-        with _nested(session):
+        with _nested(session), preset_lighting(session):
             commands = render_preset(
                 session, ref, preset_obj, interface, runner=_run,
                 hotspots=hotspots, camera=camera,
@@ -944,7 +999,19 @@ def cmd_style(
     session.logger.info(
         f"MolCompose applied preset {preset_obj.slug} v{preset_obj.version} to {ref.model_id}"
     )
+    _applied_appearance(session, ref, preset_obj.slug)
     return commands
+
+
+def _interface_cutoff(criterion, distance):
+    if criterion not in CRITERIA:
+        raise UserError(
+            f"interface criterion must be one of {', '.join(CRITERIA)}: {criterion}"
+        )
+    # The distance argument represents sphere overlap for the vdw criterion.
+    if criterion == "vdw" and distance == 4.5:
+        return DEFAULT_VDW_OVERLAP
+    return distance
 
 
 def cmd_interface(
@@ -959,15 +1026,7 @@ def cmd_interface(
         raise UserError(
             f"Group A and Group B must not overlap (shared: {', '.join(overlap)})"
         )
-    if criterion not in CRITERIA:
-        raise UserError(
-            f"interface criterion must be one of {', '.join(CRITERIA)}: {criterion}"
-        )
-    # Under `vdw` the number is an overlap in angstroms, normally negative,
-    # not a distance. Callers that leave `distance` at its 4.5 default would
-    # otherwise be asking for 4.5 A of interpenetration, which nothing meets.
-    if criterion == "vdw" and distance == 4.5:
-        distance = DEFAULT_VDW_OVERLAP
+    distance = _interface_cutoff(criterion, distance)
     try:
         points_a = atom_points(model, chains_a, criterion)
         points_b = atom_points(model, chains_b, criterion)
@@ -978,6 +1037,14 @@ def cmd_interface(
         raise UserError(str(error)) from error
     ref = model_ref(model)
     state = state_for(session)
+    if ref.model_id in state.interfaces:
+        # Overlay geometry and interaction counts belong to the preceding groups.
+        for group in interface_overlay_groups(model).values():
+            _run(session, f"close {group.atomspec}")
+        state.interactions.pop(ref.model_id, None)
+    previous = state.interface_params.get(ref.model_id)
+    if previous and previous[:2] != (chains_a, chains_b):
+        state.interface_colors.pop(ref.model_id, None)
     state.interfaces[ref.model_id] = result
     state.interface_params[ref.model_id] = (chains_a, chains_b, criterion, distance)
     # Buried area, ΔG, DockQ and the PAE scores were all computed against the
@@ -1023,10 +1090,7 @@ def cmd_interface_all(
     from itertools import combinations
 
     model = resolve_model(session, model)
-    if criterion not in CRITERIA:
-        raise UserError(
-            f"interface criterion must be one of {', '.join(CRITERIA)}: {criterion}"
-        )
+    distance = _interface_cutoff(criterion, distance)
     ref = model_ref(model)
     records = []
     for chain_a, chain_b in combinations([chain.chain_id for chain in ref.chains], 2):
@@ -1034,8 +1098,8 @@ def cmd_interface_all(
             points_a = atom_points(model, (chain_a,), criterion)
             points_b = atom_points(model, (chain_b,), criterion)
             result = detect_interface(
-            points_a, points_b, cutoff=distance, criterion=criterion
-        )
+                points_a, points_b, cutoff=distance, criterion=criterion
+            )
         except ValueError as error:
             raise UserError(str(error)) from error
         if result.contacts:
@@ -1104,9 +1168,19 @@ def cmd_focus(session, target="interface", *, model=None):
     commands = focus_commands(ref, interface)
     for command in commands:
         _run(session, command)
-    _record(session, f"molcompose focus {target}{_model_suffix(ref)}", ref)
+    _record(session, f"molcompose focus target {target}{_model_suffix(ref)}", ref)
     session.logger.info(f"MolCompose focused view on {target} for {ref.model_id}")
     return commands
+
+
+def _focus_model(session, structure=None, *, model=None, target=None):
+    # "focus model #1" historically supplied the model keyword to "focus".
+    # "focus model model #1" supplied both the positional target and the keyword.
+    if structure is not None:
+        if model is not None:
+            raise UserError("Specify the focus model only once")
+        return cmd_focus(session, "interface" if target is None else target, model=structure)
+    return cmd_focus(session, "model" if target is None else target, model=model)
 
 
 def cmd_export(
@@ -1172,16 +1246,17 @@ def cmd_hbonds(session, *, model=None, off=False):
     model = resolve_model(session, model)
     ref = model_ref(model)
     if off:
-        commands = hbond_commands(None, off=True)
+        commands = _close_overlay_commands(model, ("hbonds",))
         for command in commands:
             _run(session, command)
         _record(session, f"molcompose hbonds{_model_suffix(ref)} off true", ref)
         session.logger.info(f"MolCompose cleared hydrogen bonds for {ref.model_id}")
+        notify_state_changed(session, ref.model_id)
         return commands
     interface = state_for(session).interfaces.get(ref.model_id)
     if interface is None:
         raise _detect_interface_missing(session, ref.model_id)
-    commands = hbond_commands(interface)
+    commands = tuple(f"{command} name mc-hbonds" for command in hbond_commands(interface))
     for command in commands:
         _run(session, command)
     _record(session, f"molcompose hbonds{_model_suffix(ref)}", ref)
@@ -1189,10 +1264,11 @@ def cmd_hbonds(session, *, model=None, off=False):
         f"MolCompose displayed interface hydrogen bonds for {ref.model_id} "
         f"(see the hbonds count above)"
     )
+    notify_state_changed(session, ref.model_id)
     return commands
 
 
-def _read_pae_tokens(path) -> tuple[int | None, str | None]:
+def _read_pae_tokens(path, model_stem) -> tuple[int | None, str | None]:
     """Rows in the PAE matrix, or the loader's reason for not producing one.
 
     Exactly one of the two is set. Keeping the failure separate from a missing
@@ -1200,9 +1276,15 @@ def _read_pae_tokens(path) -> tuple[int | None, str | None]:
     arrive as None, and the first has to withdraw the metrics.
     """
     try:
-        return int(load_pae_matrix(Path(path)).shape[0]), None
+        return int(load_pae_matrix(path, model_stem=model_stem).shape[0]), None
     except (ValueError, OSError) as error:
         return None, str(error)
+
+
+def _check_predictor(predictor):
+    if predictor not in KNOWN_PREDICTORS:
+        choices = ", ".join(sorted(KNOWN_PREDICTORS))
+        raise UserError(f"Unknown predictor {predictor!r}. Choose one of {choices}.")
 
 
 def cmd_capabilities(  # noqa: N803
@@ -1210,6 +1292,7 @@ def cmd_capabilities(  # noqa: N803
     summaryFile=None, return_json=False,  # noqa: N803
 ):
     """Report the structure's provenance and which metrics it supports."""
+    _check_predictor(predictor)
     model = resolve_model(session, model)
     ref = model_ref(model)
     method = experimental_method(model)
@@ -1222,9 +1305,11 @@ def cmd_capabilities(  # noqa: N803
         except ValueError as error:
             scale = None
             bfactor_issue = str(error)
-    pae = paeFile or find_pae_file(structure_path(model), predictor)
-    summary = summaryFile or find_summary_file(structure_path(model), predictor)
-    tokens, pae_error = _read_pae_tokens(pae) if pae and not method else (None, None)
+    source = structure_path(model)
+    stem = prediction_stem(source)
+    pae = paeFile or find_pae_file(source, predictor)
+    summary = summaryFile or find_summary_file(source, predictor)
+    tokens, pae_error = _read_pae_tokens(pae, stem) if pae and not method else (None, None)
     residues = len(amino_chain_sequence(model)) if tokens is not None else None
     # Keywords, not position: `assess` gained `summary_file` between
     # `pae_file` and `pae_tokens`, and a positional call would have slid the
@@ -1242,6 +1327,19 @@ def cmd_capabilities(  # noqa: N803
         bfactor_issue=bfactor_issue,
     )
 
+    if caps.is_predicted and summary:
+        try:
+            report = parse_summary(summary, stem, predictor=predictor)
+        except (OSError, ValueError) as error:
+            caps = replace(caps, unavailable={**caps.unavailable, "ipTM": str(error),
+                                              "pTM": str(error)})
+        else:
+            supported = tuple(name for name, present in (
+                ("pTM", report.ptm is not None),
+                ("ipTM", report.iptm is not None or report.has_pairwise),
+            ) if present)
+            caps = replace(caps, available=caps.available + supported)
+
     session.logger.info(
         f"MolCompose capabilities {ref.model_id} ({ref.name}): {caps.kind}"
         + (f" — {caps.detail}" if caps.detail else "")
@@ -1253,7 +1351,14 @@ def cmd_capabilities(  # noqa: N803
     session.logger.info(f"  available: {', '.join(caps.available)}")
     for metric, reason in sorted(caps.unavailable.items()):
         session.logger.info(f"  unavailable — {metric}: {reason}")
-    _record(session, f"molcompose capabilities{_model_suffix(ref)}", ref)
+    _record(
+        session,
+        f"molcompose capabilities{_model_suffix(ref)}"
+        + (f" predictor {predictor}" if predictor != "generic" else "")
+        + (f" paeFile {quote_path(paeFile)}" if paeFile else "")
+        + (f" summaryFile {quote_path(summaryFile)}" if summaryFile else ""),
+        ref,
+    )
     from dataclasses import asdict
 
     return _json_result(caps, asdict(caps), return_json)
@@ -1634,24 +1739,23 @@ def cmd_affinity(session, *, model=None, temperature=25.0, return_json=False):
     return _json_result(result, asdict(result), return_json)
 
 
-def _interaction_group_commands(session, ref) -> tuple[str, ...]:
-    """`close` for each MolCompose pseudobond group belonging to this model.
+def interface_overlay_groups(model) -> dict:
+    """Read attached overlays without firing a model-add event during a UI refresh."""
+    from chimerax.atomic import PseudobondGroup
 
-    Named `mc-<kind>` when drawn, which is what identifies them among any
-    other pseudobonds the session holds — ChimeraX's own hydrogen bonds and
-    contacts are separate groups and are not touched here.
-    """
-    try:
-        from chimerax.atomic import all_pseudobond_groups
-    except ImportError:  # pragma: no cover - depends on the host ChimeraX
-        return ()
-    ids = []
-    for group in all_pseudobond_groups(session):
-        if not str(getattr(group, "name", "")).startswith("mc-"):
-            continue
-        spec = getattr(group, "atomspec", None) or f"#{group.id_string}"
-        ids.append(spec)
-    return tuple(f"close {spec}" for spec in sorted(set(ids)))
+    children = getattr(model, "child_models", None)
+    if children is None:
+        return {}
+    names = {f"mc-{kind}": kind for kind in (*KINDS, "hbonds", "contacts")}
+    return {
+        names[group.name]: group for group in children()
+        if isinstance(group, PseudobondGroup) and group.name in names
+    }
+
+
+def _close_overlay_commands(model, kinds) -> tuple[str, ...]:
+    groups = interface_overlay_groups(model)
+    return tuple(f"close {groups[kind].atomspec}" for kind in kinds if kind in groups)
 
 
 def cmd_interactions(
@@ -1686,11 +1790,12 @@ def cmd_interactions(
         # each whole, and a group that is already gone is simply not in the
         # list to close.
         state.interactions.pop(ref.model_id, ())
-        commands = _interaction_group_commands(session, ref)
+        commands = _close_overlay_commands(model, KINDS)
         for command in commands:
             _run(session, command)
         _record(session, f"molcompose interactions{_model_suffix(ref)} off true", ref)
         session.logger.info(f"MolCompose cleared interaction display for {ref.model_id}")
+        notify_state_changed(session, ref.model_id)
         return _json_result(commands, {"cleared": list(commands)}, return_json)
 
     interface = state.interfaces.get(ref.model_id)
@@ -1712,6 +1817,8 @@ def cmd_interactions(
     except ValueError as error:
         raise UserError(str(error)) from error
 
+    for command in _close_overlay_commands(model, KINDS):
+        _run(session, command)
     state.interactions[ref.model_id] = found
     for command in interaction_commands(found):
         _run(session, command)
@@ -1734,6 +1841,7 @@ def cmd_interactions(
         + (f" cationPi {cationPi:g}" if cationPi != defaults.cation_pi else ""),
         ref,
     )
+    notify_state_changed(session, ref.model_id)
     # `summarize` and `describe` are what `characterise` already puts in its
     # summary, so the one-call and the individual paths report interactions in
     # the same shape rather than in two shapes that have to be reconciled.
@@ -1745,14 +1853,16 @@ def cmd_interactions(
 def cmd_ipsae(session, path=None, *, model=None, paeCutoff=10.0, predictor="generic",  # noqa: N803
               summaryFile=None):  # noqa: N803
     """ipSAE interface scores (Dunbrack 2025) from a prediction's PAE file."""
+    _check_predictor(predictor)
     model = resolve_model(session, model)
     ref = model_ref(model)
+    source = structure_path(model)
     if path is None:
         # The tool can already locate the companion file for every supported
         # predictor layout, so requiring the user to type it was busywork —
         # and the person most likely to get it wrong is the one who just
         # unzipped a download and does not know what the file is called.
-        path = find_pae_file(structure_path(model), predictor)
+        path = find_pae_file(source, predictor)
         if path is None:
             raise UserError(
                 f"no PAE file found next to {ref.name}. Pass one explicitly, or "
@@ -1762,10 +1872,10 @@ def cmd_ipsae(session, path=None, *, model=None, paeCutoff=10.0, predictor="gene
             )
         session.logger.info(f"MolCompose using PAE file {Path(path).name}")
     try:
-        matrix = load_pae_matrix(Path(path))
         coords, plddt = cbeta_and_plddt(model)
-        scores = pair_scores(
-            matrix, amino_chain_sequence(model), coords, plddt, paeCutoff
+        matrix, scores = load_pair_scores(
+            path, amino_chain_sequence(model), coords, plddt, paeCutoff,
+            model_stem=prediction_stem(source),
         )
     except ValueError as error:
         raise UserError(str(error)) from error
@@ -1773,7 +1883,7 @@ def cmd_ipsae(session, path=None, *, model=None, paeCutoff=10.0, predictor="gene
         f"MolCompose interface scores for {ref.model_id} (PAE cutoff {paeCutoff:g}, "
         f"file {Path(path).name}):"
     )
-    _attach_iptm(session, model, ref, scores, summaryFile)
+    _attach_iptm(session, model, ref, scores, summaryFile, predictor)
     for pair, values in scores.items():
         # The two directions are named after the chains they actually describe.
         # They were hardcoded "A→B" and "B→A", which is right only when the
@@ -1798,7 +1908,9 @@ def cmd_ipsae(session, path=None, *, model=None, paeCutoff=10.0, predictor="gene
         session.logger.info(line)
     _record(
         session,
-        f"molcompose ipsae {path}{_model_suffix(ref)}"
+        f"molcompose ipsae {quote_path(path)}{_model_suffix(ref)}"
+        + (f" predictor {predictor}" if predictor != "generic" else "")
+        + (f" summaryFile {quote_path(summaryFile)}" if summaryFile else "")
         + (f" paeCutoff {paeCutoff:g}" if paeCutoff != 10.0 else ""),
         ref,
     )
@@ -1840,50 +1952,63 @@ def _mean_offdiagonal(matrix) -> float | None:
     return total / count if count else None
 
 
-def _attach_iptm(session, model, ref, scores: dict, summary_file=None) -> None:
-    """Add ipTM to each chain pair, from the summary file beside the model.
+def _read_model_summary(session, model, ref, summary_file=None, predictor="generic"):
+    """Read the selected sample's summary independently of the PAE matrix."""
+    summaries = state_for(session).prediction_summaries
+    source = structure_path(model)
+    path = summary_file or find_summary_file(source, predictor)
+    result = SummaryRead(None)
+    if path is not None:
+        try:
+            stem = prediction_stem(source)
+            report = parse_summary(path, stem, predictor=predictor)
+        except (OSError, ValueError) as error:
+            reason = f"Could not read prediction summary {path}: {error}"
+            session.logger.warning(reason)
+            result = SummaryRead(None, reason)
+        else:
+            scope = "per chain pair" if report.has_pairwise else "whole complex only"
+            session.logger.info(
+                f"MolCompose using summary file {Path(path).name} ({report.engine}, {scope})"
+            )
+            result = SummaryRead(report)
+    summaries[ref.model_id] = result
+    return result
 
-    ipTM lives in a different file from the PAE matrix for four of the five
-    engines, and two of them report only a whole-complex figure. That
-    distinction is carried through rather than flattened: `iptm` is the value
-    for this pair, `iptm_global` is a value for the entire model that happens
-    to be all the engine offers. Reporting the second as though it were the
-    first would overstate what is known about a particular interface.
-    """
-    try:
-        source = structure_path(model)
-        # An explicit file wins over the search. Discovery covers the engines
-        # and the naming schemes this project knows; a run named some other
-        # way had no way in at all, because nothing in the panel or the
-        # command layer could say "the summary is this one".
-        path = summary_file or find_summary_file(source)
-        if path is None:
-            return
-        # The *structure's* stem, not the summary file's. AF2-Multimer's single
-        # iptm_ptm.json is keyed by model name, and this passed `iptm_ptm` —
-        # which matches no key, so the parser correctly refused and AF2 models
-        # never got an ipTM at all. The refusal is what kept it invisible:
-        # nothing was ever wrong in the output, a number was just missing.
-        report = parse_summary(path, Path(source).stem if source else "")
-    except (ValueError, OSError) as error:
-        session.logger.info(f"MolCompose could not read the summary file: {error}")
-        return
 
-    if report.ptm is not None:
-        remember_metric(session, ref, "ptm", report.ptm)
+def _pair_iptm(report, ref, left, right):
     order = [chain.chain_id for chain in ref.chains]
-    session.logger.info(
-        f"MolCompose using summary file {Path(path).name} "
-        f"({report.engine}, {'per chain pair' if report.has_pairwise else 'whole complex only'})"
-    )
+    matrix = report.chain_pair_iptm
+    if (matrix is not None and len(matrix) == len(order)
+            and all(len(row) == len(order) for row in matrix)
+            and left in order and right in order):
+        return report.pair(order.index(left), order.index(right))
+    return None
+
+
+def _summary_metrics(report, ref, chains_a, chains_b):
+    if report is None:
+        return {}
+    values = {"ptm": report.ptm, "iptm_global": report.iptm}
+    if len(chains_a) == len(chains_b) == 1:
+        values["iptm"] = _pair_iptm(report, ref, chains_a[0], chains_b[0])
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _attach_iptm(session, model, ref, scores, summary_file=None, predictor="generic"):
+    report = _read_model_summary(session, model, ref, summary_file, predictor).report
+    stored = state_for(session).metrics.setdefault(ref.model_id, {})
+    for key in ("ptm", "iptm", "iptm_global"):
+        stored.pop(key, None)
+    if report is None:
+        return
+    remember_metric(session, ref, "ptm", report.ptm)
     for pair, values in scores.items():
         left, _, right = pair.partition("-")
-        if report.has_pairwise and left in order and right in order:
-            value = report.pair(order.index(left), order.index(right))
-            if value is not None:
-                values["iptm"] = value
-                continue
-        if report.iptm is not None:
+        value = _pair_iptm(report, ref, left, right)
+        if value is not None:
+            values["iptm"] = value
+        elif report.iptm is not None:
             values["iptm_global"] = report.iptm
 
 
@@ -1891,22 +2016,24 @@ def cmd_contacts(session, *, model=None, off=False):
     model = resolve_model(session, model)
     ref = model_ref(model)
     if off:
-        commands = contact_commands(None, off=True)
+        commands = _close_overlay_commands(model, ("contacts",))
         for command in commands:
             _run(session, command)
         _record(session, f"molcompose contacts{_model_suffix(ref)} off true", ref)
         session.logger.info(f"MolCompose cleared close contacts for {ref.model_id}")
+        notify_state_changed(session, ref.model_id)
         return commands
     interface = state_for(session).interfaces.get(ref.model_id)
     if interface is None:
         raise _detect_interface_missing(session, ref.model_id)
-    commands = contact_commands(interface)
+    commands = tuple(f"{command} name mc-contacts" for command in contact_commands(interface))
     for command in commands:
         _run(session, command)
     _record(session, f"molcompose contacts{_model_suffix(ref)}", ref)
     session.logger.info(
         f"MolCompose displayed interface close contacts for {ref.model_id}"
     )
+    notify_state_changed(session, ref.model_id)
     return commands
 
 
@@ -2174,7 +2301,7 @@ def _energy_method(path, solvation: str | None) -> str:
     models = solvation_models(path)
     if len(models) == 1:
         return "MM/GBSA" if models[0].lower().startswith("g") else "MM/PBSA"
-    return "MM/PBSA"
+    return "per-residue energy"
 
 
 def cmd_energy(session, path, *, chains=None, model=None, top=10,
@@ -2316,7 +2443,7 @@ def cmd_energy(session, path, *, chains=None, model=None, top=10,
     )
     _record(
         session,
-        f"molcompose energy {target} chains {chains}{_model_suffix(ref)}"
+        f"molcompose energy {quote_path(target)} chains {chains}{_model_suffix(ref)}"
         + (f" solvation {solvation}" if solvation else "")
         + (f" top {top:g}" if top != 10 else ""),
         ref,
@@ -2326,55 +2453,73 @@ def cmd_energy(session, path, *, chains=None, model=None, top=10,
 
 
 
-def cmd_flexibility(session, path, *, chains=None, model=None):
-    """Load per-residue RMS fluctuation from an MD trajectory.
-
-    The one thing every other metric here is blind to: all of them describe a
-    single conformation, and this describes how much that conformation moves.
-
-    `chains` names one chain per block of the file, in the order the selection
-    was written, because `gmx rmsf -res` restarts its numbering at each chain
-    and nothing in the file says which is which.
-    """
-    if not chains:
-        raise UserError(
-            "'chains' is required: name one chain per block of the file, in "
-            "the order the selection was written, as in 'chains A,D'. "
-            "`gmx rmsf -res` restarts its numbering at each chain, so a "
-            "two-chain file reads 1..110 then 1..89 and nothing in it says "
-            "which chain is which."
+def _map_rmsf_table(target, model, wanted):
+    table = load_rmsf_table(target)
+    file_chains = tuple(dict.fromkeys(chain for chain, _, _ in table))
+    missing = [chain for chain in wanted if chain not in file_chains]
+    if missing:
+        raise FluctuationError(f"RMSF table has no data for chain(s) {', '.join(missing)}")
+    selected = {key: value for key, value in table.items() if not wanted or key[0] in wanted}
+    sequences = residue_sequences(model, wanted or file_chains)
+    model_keys = set()
+    for residues in sequences.values():
+        for key, _ in residues:
+            if key in selected and key in model_keys:
+                chain, number, code = key
+                raise FluctuationError(
+                    f"{model.name} has more than one residue with ID {chain}:{number}{code}"
+                )
+            model_keys.add(key)
+    unmatched = selected.keys() - model_keys
+    if unmatched:
+        examples = ", ".join(f"{c}:{n}{i}" for c, n, i in sorted(unmatched)[:5])
+        raise FluctuationError(
+            f"{len(unmatched)} RMSF residue(s) do not match protein residues in "
+            f"{model.name}, including {examples}. Check chain IDs, residue numbers "
+            "and insertion codes against the simulation structure."
         )
+    return selected
+
+
+def cmd_flexibility(session, path, *, chains=None, model=None):
+    """Load per-residue RMSF from a chain-labelled table or ordered XVG blocks."""
     model = resolve_model(session, model)
     ref = model_ref(model)
     target = Path(path)
     if not target.is_file():
         raise UserError(f"fluctuation file does not exist: {target}")
-    wanted = parse_chain_group(chains)
-    sequences = residue_sequences(model, list(wanted))
-    missing = [c for c in wanted if c not in sequences]
-    if missing:
-        raise UserError(
-            f"{ref.name} has no chain(s) {', '.join(missing)}"
-        )
+    wanted = parse_chain_group(chains) if chains else ()
     try:
-        values = load_rmsf(target)
-        placed = rmsf_by_residue(values, tuple(
-            (chain, tuple(number for (_c, number, _i), _name in sequences[chain]))
-            for chain in wanted
-        ))
-    except (FluctuationError, OSError) as error:
+        if target.suffix.lower() in (".csv", ".tsv"):
+            placed = _map_rmsf_table(target, model, wanted)
+        else:
+            if not wanted:
+                raise UserError(
+                    "'chains' is required for XVG: name one chain per block in file order, "
+                    "as in 'chains A,D'."
+                )
+            sequences = residue_sequences(model, wanted)
+            missing = [chain for chain in wanted if chain not in sequences]
+            if missing:
+                raise UserError(f"{ref.name} has no chain(s) {', '.join(missing)}")
+            placed = place_rmsf_blocks(load_rmsf(target), tuple(
+                (chain, tuple(key for key, _ in sequences[chain])) for chain in wanted
+            ))
+    except (FluctuationError, OSError, UnicodeError) as error:
         raise UserError(str(error) + _repaired_structure_hint(target)) from error
 
     state = state_for(session)
     state.flexibility[ref.model_id] = placed
-    highest = sorted(placed.items(), key=lambda item: item[1], reverse=True)[:5]
+    text_values = residue_keys_as_text(placed)
+    loaded_chains = dict.fromkeys(key[0] for key in placed)
+    highest = sorted(text_values.items(), key=lambda item: item[1], reverse=True)[:5]
     session.logger.info(
         f"MolCompose flexibility {ref.model_id} from {target.name}: "
-        f"{len(placed)} residues over chains {', '.join(wanted)}, "
+        f"{len(placed)} residues over chains {', '.join(loaded_chains)}, "
         "RMS fluctuation in Å"
     )
-    for (chain, number), value in highest:
-        session.logger.info(f"  {chain}:{number} — {value:.2f} Å")
+    for label, value in highest:
+        session.logger.info(f"  {label} — {value:.2f} Å")
     session.logger.info(
         "  fluctuation is not a contribution: a residue that moves a lot may "
         "be a flexible loop away from the interface, and one that moves "
@@ -2382,30 +2527,25 @@ def cmd_flexibility(session, path, *, chains=None, model=None):
     )
     _record(
         session,
-        f"molcompose flexibility {target} chains {','.join(wanted)}"
-        f"{_model_suffix(ref)}",
+        f"molcompose flexibility {quote_path(target)}"
+        + (f" chains {','.join(wanted)}" if wanted else "")
+        + _model_suffix(ref),
         ref,
     )
     notify_state_changed(session, ref.model_id)
-    return residue_keys_as_text(placed)
+    return text_values
 
 
-COLOR_METRICS = ("plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf")
+PROTEIN_COLOR_SCHEMES = ("hydrophobicity", "secondary")
+COLOR_METRICS = ("plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf", *PROTEIN_COLOR_SCHEMES)
 # Which metrics can be asked for over the whole structure rather than
 # over the interface. DSASA cannot: it is defined by what two chains
 # bury in each other, so it has no value away from their contact.
 WHOLE_STRUCTURE_SCOPES = ("interface", "all")
 
 
-def _color_by_plddt(session, model, ref):
-    """Whole-model pLDDT colouring, refused on experimentally determined models.
-
-    Lives beside ΔΔG and ΔSASA because it is the same operation — paint
-    residues by a per-residue quantity — even though the other two are
-    interface-scoped and this one is not. Keeping it in `style` alone left the
-    three metric colourings split across two parts of the interface for no
-    reason a user could infer.
-    """
+def _colour_confidence_report(model, ref):
+    """Validate the B-factor field before offering a pLDDT colouring."""
     method = experimental_method(model)
     if method:
         raise UserError(
@@ -2414,10 +2554,15 @@ def _color_by_plddt(session, model, ref):
             "colouring applies only to predicted models."
         )
     try:
-        report = build_report(plddt_values(model))
+        return build_report(plddt_values(model))
     except ValueError as error:
         raise UserError(str(error)) from error
+
+
+def _color_by_plddt(session, model, ref):
+    report = _colour_confidence_report(model, ref)
     _run(session, f"color bfactor {ref.atomspec} palette {palette_spec(report.scale)}")
+    _draw_key(session, key_stops(report.scale))
     session.logger.info(
         f"MolCompose coloured {ref.model_id} by pLDDT "
         f"(scale {report.scale}, mean {report.normalized_mean:.1f})"
@@ -2439,49 +2584,46 @@ class BFactorRange(NamedTuple):
     middle: float
     high: float
 
+    @property
+    def stops(self):
+        return tuple(zip(self, ("#3B6FB6", "#F2F2F2", "#C0392B"), strict=True))
 
-def _color_by_bfactor(session, model, ref):
-    """Whole-model B-factor colouring, refused on predicted models.
+    @property
+    def palette(self):
+        return ":".join(f"{value:g},{colour}" for value, colour in self.stops)
 
-    The mirror of `_color_by_plddt`, and the refusal runs the other way. Both
-    read the B-factor column; on a deposited structure it holds temperature
-    factors and on a predicted one it holds pLDDT, and the two mean opposite
-    things — high B-factor is disorder, high pLDDT is confidence. Painting a
-    predicted model with a "disorder" scale would invert every reading, so it
-    is refused rather than allowed with a caveat.
 
-    Blue-white-red across the observed range, which is what ChimeraX's own
-    B-factor colouring uses and what a crystallographer expects to see.
-    """
+def _experimental_bfactor_range(model, ref):
     method = experimental_method(model)
     if not method:
         raise UserError(
-            f"{ref.model_id} has no deposited experimental method, so its "
-            "B-factor column is pLDDT rather than temperature factors. Use "
-            "'molcompose color by plddt' instead."
+            f"{ref.model_id} has no deposited experimental method. "
+            "B-factor colouring requires experimental temperature factors."
         )
-    values = [atom.bfactor for atom in model.atoms]
-    if not values:
-        raise UserError(f"{ref.model_id} carries no B-factor values")
-    low, high = min(values), max(values)
+    limits = bfactor_limits(model)
+    if limits is None:
+        raise UserError(f"{ref.model_id} has no finite B-factor range")
+    low, high = limits
     if high <= low:
         raise UserError(
             f"{ref.model_id}'s B-factors are all {low:g}; there is nothing to grade"
         )
-    middle = (low + high) / 2
-    palette = f"{low:g},#3B6FB6:{middle:g},#F2F2F2:{high:g},#C0392B"
-    _run(session, f"color bfactor {ref.atomspec} palette {palette}")
-    _draw_key(session, (("#3B6FB6", f"{low:.0f}"), ("#F2F2F2", f"{middle:.0f}"),
-                        ("#C0392B", f"{high:.0f}")))
+    return method, BFactorRange(low, (low + high) / 2, high)
+
+
+def _color_by_bfactor(session, model, ref):
+    method, span = _experimental_bfactor_range(model, ref)
+    _run(session, f"color bfactor {ref.atomspec} palette {span.palette}")
+    _draw_key(session, tuple((colour, f"{value:.0f}") for value, colour in span.stops))
     session.logger.info(
         f"MolCompose coloured {ref.model_id} by B-factor "
-        f"({method}); range {low:.1f} … {high:.1f} Å²"
+        f"({method}); range {span.low:.1f} … {span.high:.1f} Å²"
     )
     _record(session, f"molcompose color by bfactor{_model_suffix(ref)}", ref)
-    return BFactorRange(low, middle, high)
+    return span
 
 
-def _draw_key(session, stops):
+def _draw_key(session, stops, treatment="blended"):
     """Draw the colour scale that makes a metric figure readable.
 
     The stops come from the scale the figure was actually painted with. A key
@@ -2490,19 +2632,52 @@ def _draw_key(session, stops):
     """
     from .core.presets import ColorKey
 
-    # `blended`, and the bar is a true gradient because `key_labels` now emits
-    # each anchor once: the structure is interpolated between the same anchors,
-    # so the two agree. The pLDDT key is the one that still steps, and it is
-    # drawn from `key_stops` in the renderer rather than from here, because
-    # AlphaFold's four bands are categorical and its boundaries are the labels
-    # worth printing.
-    #
-    # Two earlier shapes were wrong. No treatment at all blended five band
-    # colours into a gradient the stepped structure did not have; doubling the
-    # stops fixed that by making the bar step too, which was right only while
-    # the structure stepped.
-    for command in ColorKey().commands(stops=stops, treatment="blended"):
+    for command in ColorKey().commands(stops=stops, treatment=treatment):
         _run(session, command)
+
+
+def _color_by_protein_property(session, model, ref, scheme, scope):
+    from chimerax.atomic import Residue
+
+    residues = [r for r in model.residues if r.polymer_type == Residue.PT_AMINO]
+    if scope == "interface":
+        interface = state_for(session).interfaces.get(ref.model_id)
+        if interface is None:
+            raise _detect_interface_missing(session, ref.model_id)
+        keys = set(interface.group_a).union(interface.group_b)
+        residues = [r for r in residues if residue_key(ref.model_id, r) in keys]
+    if not residues:
+        raise UserError(f"No protein residues to colour in {ref.model_id} (scope {scope})")
+
+    groups = {}
+    if scheme == "hydrophobicity":
+        for residue in residues:
+            score = hydropathy_value(residue.name)
+            color = NO_DATA if score is None else HYDROPATHY_SCALE.color_for(score)
+            groups.setdefault(color, []).append(residue)
+        if len(groups.get(NO_DATA, ())) == len(residues):
+            raise UserError("No standard amino acids in scope have a Kyte–Doolittle value")
+        stops, treatment = HYDROPATHY_SCALE.key_labels, "blended"
+    else:
+        if not model.ss_assigned:
+            _run(session, f"dssp {ref.model_id}")
+            if not model.ss_assigned:
+                raise UserError(f"ChimeraX could not assign secondary structure to {ref.model_id}")
+        for residue in residues:
+            label = secondary_class(is_helix=residue.is_helix, is_strand=residue.is_strand)
+            groups.setdefault(SECONDARY_COLORS[label], []).append(residue)
+        stops, treatment = SECONDARY_KEY, "distinct"
+
+    paint_residue_groups(session, groups, scheme)
+    _draw_key(session, stops, treatment)
+    missing = len(groups.get(NO_DATA, ()))
+    painted = len(residues) - missing
+    message = f"MolCompose coloured {painted} protein residues in {ref.model_id} by {scheme}"
+    if missing:
+        message += f" ({missing} additional residues in grey have no Kyte–Doolittle value)"
+    session.logger.info(message)
+    _record(session, f"molcompose color by {scheme}{_model_suffix(ref)} scope {scope}", ref)
+    return {"scheme": scheme, "scope": scope, "colored_residues": painted, "no_data": missing}
 
 
 def _metric_residue_values(session, model, ref, metric, statistic, scope):
@@ -2512,8 +2687,9 @@ def _metric_residue_values(session, model, ref, metric, statistic, scope):
     structure colouring. Both call this, both then call `build_scale` on what
     it returns, so a residue that is dark red on the ribbon is dark red in the
     Sequence Viewer by construction rather than by two implementations
-    agreeing. Returns `(by_residue, values, kind, unit)`, where `values` is
-    keyed by `(chain_id, residue_number)`.
+    agreeing. Returns `(by_residue, values, kind, unit)`. The residue maps
+    use `(chain_id, residue_number)` keys and include insertion code as a
+    third field for RMSF.
     """
     state = state_for(session)
     interface = state.interfaces.get(ref.model_id)
@@ -2527,26 +2703,30 @@ def _metric_residue_values(session, model, ref, metric, statistic, scope):
         # 586 residues overflows ChimeraX's recursive atomspec parser —
         # `compact_residue_spec` collapses them into per-chain ranges instead,
         # and it needs the key type to do it.
-        by_residue = {
-            (key.chain_id, key.number): key
-            for key in (residue_key(ref.model_id, residue)
-                        for residue in model.residues)
-            if key.chain_id
-        }
+        residues = model.residues
+        if metric == "rmsf":
+            from chimerax.atomic import Residue
+
+            residues = (residue for residue in residues if residue.polymer_type == Residue.PT_AMINO)
+        keys = (residue_key(ref.model_id, residue) for residue in residues)
     else:
         if interface is None:
             raise _detect_interface_missing(session, ref.model_id)
         keys = tuple(interface.group_a) + tuple(interface.group_b)
-        by_residue = {(key.chain_id, key.number): key for key in keys}
 
     if metric == "rmsf":
+        by_residue = {(key.chain_id, key.number, key.insertion_code or ""): key
+                      for key in keys if key.chain_id}
         placed = state.flexibility.get(ref.model_id)
         if not placed:
             raise UserError(
                 "no fluctuations are loaded; run "
-                "'molcompose flexibility <file.xvg> chains <list>' first"
+                "'molcompose flexibility <table.csv>' or specify chains for an XVG file"
             )
-        in_scope = {key: value for key, value in placed.items() if key in by_residue}
+        # A live session loaded by a previous bundle can still contain XVG
+        # keys from before insertion codes were stored.
+        values = {key if len(key) == 3 else (*key, ""): value for key, value in placed.items()}
+        in_scope = {key: value for key, value in values.items() if key in by_residue}
         if not in_scope:
             where = "this structure" if scope == "all" else "the detected interface"
             raise UserError(
@@ -2556,6 +2736,7 @@ def _metric_residue_values(session, model, ref, metric, statistic, scope):
         # buried area, rather than the diverging one the energies use.
         return by_residue, in_scope, "sequential", "Å"
 
+    by_residue = {(key.chain_id, key.number): key for key in keys if key.chain_id}
     if metric == "mmpbsa":
         loaded = state.energies.get(ref.model_id)
         if not loaded:
@@ -2609,16 +2790,11 @@ def _metric_residue_values(session, model, ref, metric, statistic, scope):
 
 
 def cmd_color_by(session, metric, *, model=None, statistic="max",
-                 scope="interface"):
+                 scope=None, return_json=False):
     """Colour residues by a per-residue metric rather than by chain.
 
-    `scope` chooses between the interface and the whole structure. It
-    defaults to the interface because that is what these metrics are
-    usually asked about, and because a saturation scan covers every chain
-    of the deposited file — three copies of each partner for 1BRS — so
-    ranking all of it against one interface drowns the interface. But the
-    data loaded is often whole-chain, and refusing to draw it was showing
-    the user less than they gave us.
+    Intrinsic protein properties cover the full model by default. Interface
+    measurements retain their interface scope when the caller omits it.
     """
     metric = metric.lower()
     if metric not in COLOR_METRICS:
@@ -2629,16 +2805,24 @@ def cmd_color_by(session, metric, *, model=None, statistic="max",
     ref = model_ref(model)
     state = state_for(session)
 
+    if scope is None:
+        scope = "all" if metric in PROTEIN_COLOR_SCHEMES else "interface"
     if scope not in WHOLE_STRUCTURE_SCOPES:
         raise UserError(
             f"scope must be one of {', '.join(WHOLE_STRUCTURE_SCOPES)}: {scope}"
         )
+
+    if metric in PROTEIN_COLOR_SCHEMES:
+        report = _color_by_protein_property(session, model, ref, metric, scope)
+        _applied_appearance(session, ref, metric)
+        return _json_result(report, report, return_json)
 
     if metric == "plddt":
         # Confidence is a property of the whole model, not of an interface, so
         # this branch needs no detected interface.
         report = _color_by_plddt(session, model, ref)
         _record(session, f"molcompose color by plddt{_model_suffix(ref)}", ref)
+        _applied_appearance(session, ref, metric)
         return report
 
     if metric == "bfactor":
@@ -2647,7 +2831,9 @@ def cmd_color_by(session, metric, *, model=None, statistic="max",
         # mean opposite things. High pLDDT is confidence; high B-factor is
         # disorder. Refusing one on a predicted model and the other on an
         # experimental one is what keeps that straight.
-        return _color_by_bfactor(session, model, ref)
+        result = _color_by_bfactor(session, model, ref)
+        _applied_appearance(session, ref, metric)
+        return result
 
     if metric == "dsasa" and scope == "all":
         raise UserError(
@@ -2696,8 +2882,12 @@ def cmd_color_by(session, metric, *, model=None, statistic="max",
     # is no third category, and a surface is not exempt from that.
     for chain in ref.chains:
         _run(session, f"color {chain.atomspec} {BODY_GREY} target cs")
+    # A ChimeraX range such as 10-11 also selects 10A, which may have a
+    # different RMSF. A comma list keeps each measured residue independent.
+    use_ranges = metric != "rmsf"
     if unscored:
-        _run(session, f"color {compact_residue_spec(unscored)} {NO_DATA} target acs")
+        spec = compact_residue_spec(unscored, use_ranges=use_ranges)
+        _run(session, f"color {spec} {NO_DATA} target acs")
 
     # Grouped by colour, then compacted per group. Joining raw atomspecs with
     # `|` is what raised RecursionError the moment this was asked for a whole
@@ -2706,7 +2896,7 @@ def cmd_color_by(session, metric, *, model=None, statistic="max",
     by_key = {key.atomspec: key for key in candidates}
     for color, specs in group_by_color(assign(entries, scale)).items():
         keys = [by_key[spec] for spec in specs if spec in by_key]
-        joined = compact_residue_spec(keys) if keys else "|".join(specs)
+        joined = compact_residue_spec(keys, use_ranges=use_ranges) if keys else "|".join(specs)
         _run(session, f"color {joined} {color} target acs")
 
     # The key comes from the scale just built, so it cannot disagree with the
@@ -2732,10 +2922,11 @@ def cmd_color_by(session, metric, *, model=None, statistic="max",
         + (f" scope {scope}" if scope != "interface" else ""),
         ref,
     )
+    _applied_appearance(session, ref, metric)
     return scale
 
 
-SEQCOLOR_SOURCES = ("interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa")
+SEQCOLOR_SOURCES = ("interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf")
 
 
 def _seqcolor_entries(session, model, ref, source, statistic):
@@ -2746,13 +2937,26 @@ def _seqcolor_entries(session, model, ref, source, statistic):
     preset's own colours for interface membership — so the sequence and the
     ribbon cannot disagree about what a colour means.
     """
-    from .adapters.sequence import model_columns
-    from .core.coloring import build_scale
-    from .core.confidence import band_color, band_label, build_report
+    from .adapters.sequence import model_columns, ribbon_bfactor_colours
+    from .core.confidence import band_label
     from .core.presets import PRESETS
 
-    columns = model_columns(model)
     per_chain: dict[str, list] = {}
+    if source in ("plddt", "bfactor"):
+        if source == "plddt":
+            report = _colour_confidence_report(model, ref)
+            palette = palette_spec(report.scale)
+            caption = f"pLDDT, {report.scale} scale"
+        else:
+            _method, span = _experimental_bfactor_range(model, ref)
+            palette = span.palette
+            caption = f"B-factor {span.low:.2f}–{span.high:.2f} Å²"
+        for chain_id, column, value, colour in ribbon_bfactor_colours(session, model, palette):
+            label = band_label(value, report.scale) if source == "plddt" else "B-factor"
+            per_chain.setdefault(chain_id, []).append((column, colour, label))
+        return per_chain, caption
+
+    columns = model_columns(model)
 
     def add(chain_id, key, colour, label):
         column = columns.get(chain_id, {}).get(key)
@@ -2774,53 +2978,29 @@ def _seqcolor_entries(session, model, ref, source, statistic):
                     colour, label)
         return per_chain, "interface residues"
 
-    if source == "plddt":
-        values = plddt_values(model)
-        if not values:
-            raise UserError(f"{ref.model_id} carries no per-residue values to read")
-        scale = build_report(values).scale
-        for key, value in values:
-            add(key.chain_id,
-                (key.chain_id, key.number, key.insertion_code or ""),
-                band_color(value, scale), band_label(value, scale))
-        return per_chain, f"pLDDT, {scale} scale"
-
-    if source == "bfactor":
-        values = plddt_values(model)   # the same column, read as what it is
-        if not values:
-            raise UserError(f"{ref.model_id} carries no B-factor values")
-        scale = build_scale([value for _key, value in values], "sequential")
-        for key, value in values:
-            add(key.chain_id,
-                (key.chain_id, key.number, key.insertion_code or ""),
-                scale.color_for(value), "B-factor")
-        return per_chain, f"B-factor {scale.low:.0f}–{scale.high:.0f} Å²"
-
-    # ddg, dsasa and mmpbsa: the same values and the same scale the structure
-    # gets, so the sequence and the ribbon cannot disagree.
-    scope = "all" if source in ("ddg", "mmpbsa") else "interface"
+    scope = "interface" if source == "dsasa" else "all"
     by_residue, values, kind, unit = _metric_residue_values(
         session, model, ref, source, statistic, scope
     )
-    if not values:
+    entries = [(by_residue[key], value) for key, value in values.items() if key in by_residue]
+    if not entries:
         raise UserError("no residue carries a value for this metric")
-    scale = build_scale(list(values.values()), kind)
+    scale = build_scale((value for _key, value in entries), kind)
     label = {
         "ddg": "ΔΔG",
         "dsasa": "buried area",
+        "rmsf": "RMSF",
         # Named for the solvation model that produced it. Generalized Born is
         # MM/GBSA and Poisson-Boltzmann is MM/PBSA; the key used to say the
         # latter for both.
         "mmpbsa": (
-            f"{state_for(session).energy_method.get(ref.model_id, 'MM/PBSA')} "
+            f"{state_for(session).energy_method.get(ref.model_id, 'per-residue energy')} "
             "contribution"
         ),
     }[source]
-    for (chain_id, number), value in values.items():
-        key = by_residue.get((chain_id, number))
-        insertion = getattr(key, "insertion_code", "") or "" if key else ""
-        add(chain_id, (chain_id, number, insertion),
-            scale.color_for(value), f"{label} {scale.color_for(value)}")
+    for key, value in entries:
+        add(key.chain_id, (key.chain_id, key.number, key.insertion_code or ""),
+            scale.color_for(value), label)
     return per_chain, f"{label} {scale.low:.2f}–{scale.high:.2f} {unit}"
 
 
@@ -2882,7 +3062,8 @@ def cmd_seqcolor(session, path=None, *, model=None, source="interface",
 
     _record(
         session,
-        f"molcompose seqcolor {target}{_model_suffix(ref)} source {source}"
+        f"molcompose seqcolor {quote_path(target)}{_model_suffix(ref)} source {source}"
+        + (f" statistic {statistic}" if source == "ddg" and statistic != "max" else "")
         + ("" if load else " load false"),
         ref,
     )
@@ -2917,7 +3098,8 @@ def _load_scf(session, ref, chain_id, path):
                 f"one with 'sequence chain {ref.atomspec}/{chain_id}'"
             )
             return
-        _run(session, f'sequence viewer {alignment} scfLoad "{path}" color false')
+        _run(session,
+             f"sequence viewer {quote_path(alignment)} scfLoad {quote_path(path)} color false")
         session.logger.info(
             f"MolCompose seqcolor: loaded into sequence viewer {alignment}"
         )
@@ -2945,12 +3127,6 @@ def _alignment_for(session, ref, chain_id):
     for alignment in alignments:
         if getattr(alignment, "ident", None) == wanted:
             return wanted
-    # Fall back to any alignment whose identifier ends with this chain, so a
-    # different naming scheme degrades to "probably right" instead of "wrong".
-    for alignment in alignments:
-        ident = getattr(alignment, "ident", "") or ""
-        if ident.endswith(f"/{chain_id}"):
-            return ident
     return None
 
 
@@ -3030,7 +3206,7 @@ def _hotspots_by_energy(session, ref, top):
     ordered = ranked_energies(energies, top=top if top and top > 0 else 0)
     session.logger.info(
         f"MolCompose hot spots {ref.model_id} by "
-        f"{state_for(session).energy_method.get(ref.model_id, 'MM/PBSA')} "
+        f"{state_for(session).energy_method.get(ref.model_id, 'per-residue energy')} "
         "contribution: "
         f"{len(ordered)} residues, most favourable first"
     )
@@ -3048,7 +3224,7 @@ def _hotspots_by_energy(session, ref, top):
 
 def cmd_characterise(  # noqa: N803
     session, group_a, group_b, *, model=None, distance=4.5, criterion="heavy",
-    style=True, paeFile=None, summaryFile=None,  # noqa: N803
+    style=True, paeFile=None, summaryFile=None, predictor="generic",  # noqa: N803
 ):
     """Run the standard interface characterisation end to end, in one call.
 
@@ -3056,9 +3232,11 @@ def cmd_characterise(  # noqa: N803
     (BioDesignBench reports ~14% of expert depth), so the complete workflow is
     offered as a single operation returning one structured summary.
     """
+    _check_predictor(predictor)
     model = resolve_model(session, model)
     ref = model_ref(model)
     summary: dict = {"model": ref.model_id, "name": ref.name, "steps": [], "skipped": {}}
+    distance = _interface_cutoff(criterion, distance)
 
     # One recipe line for the whole battery: replaying this command reproduces
     # every step below, so recording the steps individually would describe a
@@ -3068,14 +3246,17 @@ def cmd_characterise(  # noqa: N803
         f"molcompose characterise {group_a} {group_b}{_model_suffix(ref)} "
         f"distance {distance:g}"
         + f" criterion {criterion}"
-        + ("" if style else " style false"),
+        + ("" if style else " style false")
+        + (f" predictor {predictor}" if predictor != "generic" else "")
+        + (f" paeFile {quote_path(paeFile)}" if paeFile else "")
+        + (f" summaryFile {quote_path(summaryFile)}" if summaryFile else ""),
         ref,
     )
 
     with _nested(session):
         result = _characterise_steps(
             session, summary, model, ref, group_a, group_b, distance, criterion,
-            style, paeFile, summaryFile,
+            style, paeFile, summaryFile, predictor,
         )
     # Outside the block, and it has to be: every step above runs nested, and a
     # notification sent from in there is suppressed by the same rule that keeps
@@ -3089,7 +3270,7 @@ def cmd_characterise(  # noqa: N803
 
 def _characterise_steps(  # noqa: N803
     session, summary, model, ref, group_a, group_b, distance, criterion, style,
-    paeFile=None, summaryFile=None,  # noqa: N803
+    paeFile=None, summaryFile=None, predictor="generic",  # noqa: N803
 ):
     interface = cmd_interface(
         session, group_a, group_b, model=model, distance=distance, criterion=criterion
@@ -3099,7 +3280,7 @@ def _characterise_steps(  # noqa: N803
         "chains_a": list(state_for(session).interface_params[ref.model_id][0]),
         "chains_b": list(state_for(session).interface_params[ref.model_id][1]),
         "criterion": criterion,
-        "cutoff": distance,
+        "cutoff": interface.cutoff,
         "residues_a": len(interface.group_a),
         "residues_b": len(interface.group_b),
         "contact_pairs": len(interface.contacts),
@@ -3164,8 +3345,8 @@ def _characterise_steps(  # noqa: N803
     scores = _attempt(
         "interface_scores",
         lambda: cmd_ipsae(
-            session, paeFile, model=model, summaryFile=summaryFile
-        ) if paeFile else cmd_ipsae(session, model=model, summaryFile=summaryFile),
+            session, paeFile, model=model, summaryFile=summaryFile, predictor=predictor
+        ),
     )
     if scores:
         summary["interface_scores"] = _scores_for_pair(
@@ -3173,6 +3354,29 @@ def _characterise_steps(  # noqa: N803
             summary["interface"]["chains_a"],
             summary["interface"]["chains_b"],
         )
+
+        # A standalone ipSAE run shows the best pair in the complex. Here the
+        # tiles must describe a pair spanning the two selected groups.
+        rows = summary["interface_scores"]
+        best = max(rows, key=lambda row: row["ipsae"], default={})
+        stored = state_for(session).metrics.setdefault(ref.model_id, {})
+        for key in ("ipsae", "pdockq2", "lis", "iptm", "iptm_global"):
+            stored.pop(key, None)
+            remember_metric(session, ref, key, best.get(key))
+
+    if not experimental_method(model):
+        if scores:
+            loaded = state_for(session).prediction_summaries[ref.model_id]
+        else:
+            loaded = _read_model_summary(session, model, ref, summaryFile, predictor)
+        if loaded.error:
+            summary["skipped"]["prediction_summary"] = loaded.error
+        values = _summary_metrics(loaded.report, ref, summary["interface"]["chains_a"],
+                                  summary["interface"]["chains_b"])
+        if values:
+            summary.setdefault("confidence", {}).update(values)
+            for key, value in values.items():
+                remember_metric(session, ref, key, value)
 
     if style:
         _attempt("figure", lambda: cmd_style(session, "interface-focus", model=model))
@@ -3186,17 +3390,7 @@ def _characterise_steps(  # noqa: N803
 
 
 def _focus_geometric(session, target, model):
-    """Face-on and open-book, the two interface views dragging cannot reach.
-
-    Face-on looks down the axis joining the two interface centroids, so the
-    contact patch reads as a footprint. Open book separates the partners along
-    that axis and turns one a half circle about a shared perpendicular, so
-    both binding faces end up presented at once.
-
-    Open book moves the coordinates, which is the only way to do it and is why
-    it warns: a figure exported afterwards shows a complex that has been taken
-    apart, and `molcompose reset` is what puts it back.
-    """
+    """Look at the contact patch or open the two partners side by side."""
     model = resolve_model(session, model)
     ref = model_ref(model)
     interface = state_for(session).interfaces.get(ref.model_id)
@@ -3208,35 +3402,29 @@ def _focus_geometric(session, target, model):
         raise UserError("the detected interface has no coordinates to orient by")
 
     try:
+        axis = interface_axis(coords_a, coords_b)
         if target == "faceon":
-            axis = interface_axis(coords_a, coords_b)
             commands = (
-                f"view matrix camera {_camera_along(axis)}",
+                f"view matrix camera {_camera_along(axis)} coordinateSystem {ref.model_id}",
                 f"view {ref.atomspec} pad {VIEW_PAD}",
             )
+            for command in commands:
+                _run(session, command)
         else:
-            left, right = open_book(coords_a, coords_b)
-            # The camera has to move too. Flipping one partner leaves both
-            # binding faces pointing the same way along the interface axis,
-            # and from the viewer's previous angle that reads as a jumble
-            # rather than as an opened book.
-            axis = interface_axis(coords_a, coords_b)
-            commands = (
-                *_open_book_commands(ref, interface, left, right),
-                f"view matrix camera {_camera_along(axis)}",
-                f"view {ref.atomspec} pad {VIEW_PAD}",
-            )
+            left, _ = open_book(coords_a, coords_b)
+            groups = state_for(session).interface_params.get(ref.model_id)
+            if groups is None:
+                groups = tuple({key.chain_id for key in side}
+                               for side in (interface.group_a, interface.group_b))
+            commands = _apply_open_book(session, model, ref, groups[:2], left, axis)
     except ValueError as error:
         raise UserError(str(error)) from error
 
-    for command in commands:
-        _run(session, command)
-    _record(session, f"molcompose focus {target}{_model_suffix(ref)}", ref)
+    _record(session, f"molcompose focus target {target}{_model_suffix(ref)}", ref)
     if target == "openbook":
-        session.logger.warning(
-            f"MolCompose moved the two partners of {ref.model_id} apart to open "
-            f"the interface. The coordinates have changed; 'molcompose reset "
-            f"model {ref.model_id}' restores them."
+        session.logger.info(
+            f"Open book moved the partners of {ref.model_id}. Use ChimeraX "
+            "Undo to restore the bound coordinates and camera before measuring contacts."
         )
     session.logger.info(f"MolCompose set the {target} view for {ref.model_id}")
     return commands
@@ -3254,63 +3442,93 @@ def _interface_coords(model, keys) -> list[tuple[float, float, float]]:
 
 def _camera_along(axis) -> str:
     """A camera matrix looking down `axis`, as ChimeraX's `view matrix` wants it."""
+    from .core.viewpoint import camera_matrix
+
     forward = normalise(axis)
     up = perpendicular(forward)
-    right = cross(up, forward)
-    rows = (right, up, forward)
-    return ",".join(
-        f"{rows[row][column]:.6f}" if column < 3 else "0"
-        for row in range(3)
-        for column in range(4)
-    )
+    return camera_matrix(cross(up, forward), up, forward, (0, 0, 0))
 
 
-def _open_book_commands(ref, interface, left, right) -> tuple[str, ...]:
-    chains_a = "|".join(
-        sorted({f"{ref.model_id}/{key.chain_id}" for key in interface.group_a})
+def _apply_open_book(session, model, ref, groups, left, axis):
+    """Turn A over about the horizontal axis and leave a visible gap before B."""
+    import numpy as np
+    from chimerax.core.undo import UndoState
+    from chimerax.std_commands.view import UndoView
+
+    from .core.viewpoint import camera_matrix
+
+    chains_a, chains_b = groups
+    atoms = model.atoms
+    ids = atoms.residues.chain_ids
+    mask_a, mask_b = np.isin(ids, tuple(chains_a)), np.isin(ids, tuple(chains_b))
+    if not mask_a.any() or not mask_b.any():
+        raise UserError("both interface partners must contain atoms to open the book")
+    # Rotation about screen X leaves these projected extents unchanged.
+    cam_x = left.axis
+    cam_z = tuple(-v for v in axis)
+    cam_y = cross(cam_z, cam_x)
+    x = atoms.coords @ cam_x
+    xa, xb = x[mask_a], x[mask_b]
+    gap = max(4.0, 0.1 * max(np.ptp(xa), np.ptp(xb)))
+    shift = max(0.0, (xa.max() - xb.min() + gap) / 2)
+    spec_a, spec_b = ("|".join(c.atomspec for c in ref.chains if c.chain_id in group)
+                      for group in groups)
+    hinge = ",".join(f"{v:.8f}" for v in cam_x)
+    centre = ",".join(f"{v:.8f}" for v in left.centre)
+    frame = f"coordinateSystem {ref.model_id}"
+    camera = camera_matrix(cam_x, cam_y, cam_z, (0, 0, 0))
+    commands = (
+        f"turn {hinge} 180 center {centre} atoms {spec_a} {frame}",
+        f"move {hinge} {-shift:g} atoms {spec_a} {frame}",
+        f"move {hinge} {shift:g} atoms {spec_b} {frame}",
+        f"view matrix camera {camera} {frame}",
+        f"view {ref.atomspec} pad {VIEW_PAD} cofr false",
     )
-    chains_b = "|".join(
-        sorted({f"{ref.model_id}/{key.chain_id}" for key in interface.group_b})
-    )
-    commands = []
-    for spec, placement in ((chains_a, left), (chains_b, right)):
-        if not spec:
-            continue
-        if placement.angle:
-            axis = ",".join(f"{value:.6f}" for value in placement.axis)
-            centre = ",".join(f"{value:.6f}" for value in placement.centre)
-            commands.append(
-                f"turn {axis} {placement.angle:g} center {centre} "
-                f"models {spec} coordinateSystem {ref.model_id}"
-            )
-        shift = ",".join(f"{value:.6f}" for value in placement.shift)
-        commands.append(f"move {shift} models {spec} coordinateSystem {ref.model_id}")
-    return tuple(commands)
+
+    # Native turn/move undo records model positions but skips atom coordinates.
+    # Capture only these partners and group their coordinate and camera changes.
+    partners = atoms.filter(mask_a | mask_b)
+    before = partners.coords
+    name = "MolCompose open book"
+    view_undo = UndoView(name, session, [])
+    with session.undo.block():
+        try:
+            for command in commands:
+                _run(session, command)
+            view_undo.finish(session, [])
+        except Exception:
+            partners.coords = before
+            view_undo.undo()
+            raise
+
+    coord_undo = UndoState(name)
+    # Undo and redo must write to the same coordinate set, including after the
+    # user has viewed a different trajectory frame.
+    if model.num_coordsets > 1:
+        frame_id = model.active_coordset_id
+        coord_undo.add(model, "active_coordset_id", frame_id, frame_id)
+    coord_undo.add(partners, "coords", before, partners.coords)
+    if model.num_coordsets > 1:
+        coord_undo.add(model, "active_coordset_id", frame_id, frame_id)
+    with session.undo.aggregate(name):
+        session.undo.register(coord_undo)
+        session.undo.register(view_undo)
+    return commands
 
 
 def _define_blocks(session, ref, interface, chains_a, chains_b) -> tuple[Block, ...]:
-    """Name the four parts of the complex, replacing any previous definition.
+    """Register this interface's nonempty blocks with the current model."""
+    from chimerax.core.commands import list_selectors
 
-    The names are cleared first rather than overwritten: re-detecting at a
-    different cutoff produces a different interface, and a name still pointing
-    at the old residue list is the same staleness as a cached analysis
-    outliving its model. Clearing is best-effort — a name that was never
-    defined is not an error worth surfacing.
-    """
     by_chain = {chain.chain_id: chain.atomspec for chain in ref.chains}
     specs = {
         "groupA": "|".join(by_chain[c] for c in chains_a if c in by_chain),
         "groupB": "|".join(by_chain[c] for c in chains_b if c in by_chain),
-        "ifaceA": compact_residue_spec(interface.group_a) if interface.group_a else "",
-        "ifaceB": compact_residue_spec(interface.group_b) if interface.group_b else "",
+        "ifaceA": compact_residue_spec(interface.group_a, use_ranges=False),
+        "ifaceB": compact_residue_spec(interface.group_b, use_ranges=False),
     }
     with _nested(session):
-        for command in clear_block_commands(ref.model_id):
-            try:
-                _run(session, command)
-            except Exception:  # noqa: BLE001 - undefined name, nothing to clear
-                pass
-        for command in define_block_commands(ref.model_id, specs):
+        for command in define_block_commands(ref.model_id, specs, list_selectors()):
             _run(session, command)
 
     counts = {
@@ -3333,7 +3551,7 @@ def _define_blocks(session, ref, interface, chains_a, chains_b) -> tuple[Block, 
 
 
 def cmd_blocks(session, *, model=None):
-    """List the four named parts of a characterised complex."""
+    """List the named selections for the detected interface."""
     ref = model_ref(resolve_model(session, model))
     blocks = state_for(session).blocks.get(ref.model_id)
     if not blocks:
@@ -3434,6 +3652,14 @@ def cmd_report(session, path, *, model=None, format=None):  # noqa: A002
         except UserError:
             pass
 
+    if not experimental_method(model):
+        if ref.model_id not in state.prediction_summaries:
+            _read_model_summary(session, model, ref)
+        report = state.prediction_summaries[ref.model_id].report
+        values = _summary_metrics(report, ref, chains_a, chains_b)
+        if values:
+            confidence = {**(confidence or {}), **values}
+
     interactions = state.interactions.get(ref.model_id, ())
     counts = summarize(interactions) if interactions else {}
 
@@ -3516,11 +3742,15 @@ def _chimerax_version(session) -> str:
 def cmd_reset(session, *, model=None):
     model = resolve_model(session, model)
     ref = model_ref(model)
-    commands = reset_commands(ref)
+    commands = (*_close_overlay_commands(model, (*KINDS, "hbonds", "contacts")),
+                *reset_commands(ref))
     for command in commands:
         _run(session, command)
+    state_for(session).interface_colors.pop(ref.model_id, None)
     _record(session, f"molcompose reset{_model_suffix(ref)}", ref)
+    state_for(session).appearance.pop(ref.model_id, None)
     session.logger.info(f"MolCompose reset {ref.model_id} to the neutral baseline")
+    notify_state_changed(session, ref.model_id)
     return commands
 
 
@@ -3569,6 +3799,13 @@ def _command_registry():
                 synopsis="Apply a versioned MolCompose visual preset",
             ),
         ),
+        "molcompose lighting": (
+            cmd_lighting,
+            CmdDesc(
+                required=[("mode", StringArg)],
+                synopsis="Apply Cel lighting or restore the previous scene lighting",
+            ),
+        ),
         "molcompose ddg": (
             cmd_ddg,
             CmdDesc(
@@ -3591,7 +3828,7 @@ def _command_registry():
                     ("chains", StringArg),
                     ("model", AtomicStructureArg),
                 ],
-                synopsis="Load per-residue RMS fluctuation from a trajectory",
+                synopsis="Import precomputed per-residue RMSF from a table or XVG file",
             ),
         ),
         "molcompose energy": (
@@ -3604,7 +3841,7 @@ def _command_registry():
                     ("top", IntArg),
                     ("solvation", StringArg),
                 ],
-                synopsis="Load a per-residue MM/PBSA decomposition",
+                synopsis="Import per-residue MM/GBSA or MM/PBSA binding energies",
             ),
         ),
         "molcompose color by": (
@@ -3628,14 +3865,14 @@ def _command_registry():
                     ("minArea", FloatArg),
                     ("top", IntArg),
                 ],
-                synopsis="Rank interface residues by buried surface area",
+                synopsis="Rank interface residues by buried area or imported binding energy",
             ),
         ),
         "molcompose blocks": (
             cmd_blocks,
             CmdDesc(
                 keyword=[("model", AtomicStructureArg)],
-                synopsis="List the four named parts of a characterised complex",
+                synopsis="List the named selections created by interface detection",
             ),
         ),
         "molcompose dockq": (
@@ -3655,6 +3892,7 @@ def _command_registry():
                     ("distance", FloatArg),
                     ("criterion", StringArg),
                     ("style", BoolArg),
+                    ("predictor", StringArg),
                     ("paeFile", StringArg),
                     ("summaryFile", StringArg),
                 ],
@@ -3739,7 +3977,15 @@ def _command_registry():
             CmdDesc(
                 optional=[("target", StringArg)],
                 keyword=[("model", AtomicStructureArg)],
-                synopsis="Fit the view to a model or detected interface",
+                synopsis="Frame the model or interface, including face-on and open-book views",
+            ),
+        ),
+        "molcompose focus model": (
+            _focus_model,
+            CmdDesc(
+                optional=[("structure", AtomicStructureArg)],
+                keyword=[("model", AtomicStructureArg), ("target", StringArg)],
+                synopsis="Frame the whole model and support older focus recipes",
             ),
         ),
         "molcompose export": (
@@ -3812,8 +4058,7 @@ def _command_registry():
             cmd_source,
             CmdDesc(
                 required=[("name", StringArg)],
-                synopsis="Declare who issues the next command, for the recipe's "
-                         "source attribution",
+                synopsis="Set the source label for the next recorded command",
             ),
         ),
         "molcompose reset": (

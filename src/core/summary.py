@@ -1,12 +1,12 @@
 """Per-prediction confidence summaries: ipTM, pTM, and the per-chain-pair form.
 
-The PAE matrix and the summary scores live in different files, and the eight
-engines this toolkit reads agree on almost nothing about either:
+Predictors use several layouts for PAE matrices and summary scores:
 
     AlphaFold 3     {base}_summary_confidences.json      chain_pair_iptm
     AlphaFold Server{base}_summary_confidences_{i}.json  chain_pair_iptm
     Protenix        {base}_summary_confidence_sample_{i}.json   chain_pair_iptm
-                    -- note the singular "confidence"
+                    Mol-1 and OpenDDE share this layout. FoldInterface also
+                    uses this filename for ESMFold2 whole-complex scores.
     Boltz-2         confidence_{stem}.json               global iptm only
     AF2-Multimer    iptm_ptm.json                        global iptm only,
                     one file covering every model, keyed by model name
@@ -23,15 +23,17 @@ error as scoring one sample's structure against another's PAE.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
+from .prediction import check_prediction_sample
+
 # Ordered most specific first, index-matched before wildcards, for the same
 # reason the PAE patterns are: opening sample_4 must not pick up sample_0.
 SUMMARY_PATTERNS = {
-    "alphafold3": ("{base}_summary_confidences.json",),
+    "alphafold3": ("{base}_summary_confidences.json", "{stem}_summary_confidences.json"),
     "alphafold-server": ("{base}_summary_confidences_{index}.json",
                          "{stem}_summary_confidences_*.json"),
     "protenix": ("{base}_summary_confidence_{sample}.json",
@@ -58,6 +60,7 @@ SUMMARY_PATTERNS = {
     "chai": ("scores.{tag}.npz", "{stem}_scores.npz", "{stem}_ranking.json"),
     "generic": (
         "{base}_summary_confidences.json",
+        "{stem}_summary_confidences.json",
         "{base}_summary_confidences_{index}.json",
         "{base}_summary_confidence_{sample}.json",
         "confidence_{stem}.json",
@@ -135,15 +138,25 @@ def _number(value) -> float | None:
         return None
 
 
-def parse(path, model_stem: str = "") -> Summary:
+def parse(path, model_stem: str = "", predictor: str = "generic") -> Summary:
     """Read whichever summary layout `path` holds.
 
-    `model_stem` matters only for AF2-Multimer, whose single `iptm_ptm.json`
+    `model_stem` identifies the replicate and the AF2-Multimer model whose `iptm_ptm.json`
     covers every model in the run and is keyed by model name. Passing the
     wrong stem there would report another model's score, so an unmatched stem
-    is an error rather than a fallback to the first entry.
+    is an error rather than a fallback to the first entry. A caller that knows
+    the predictor can identify it even when another predictor uses the same
+    layout.
     """
+    summary = _read_summary(path, model_stem)
+    if predictor and predictor != "generic":
+        return replace(summary, engine=predictor)
+    return summary
+
+
+def _read_summary(path, model_stem: str) -> Summary:
     path = Path(path)
+    check_prediction_sample(model_stem, path)
     if not path.is_file():
         raise ValueError(f"summary file does not exist: {path}")
     if path.suffix == ".npz":
@@ -174,6 +187,8 @@ def parse(path, model_stem: str = "") -> Summary:
         raise ValueError(f"{path.name} is not readable JSON: {error}") from error
     if not isinstance(data, dict):
         raise ValueError(f"{path.name} does not hold a confidence summary")
+    if "sample_index" in data:
+        check_prediction_sample(model_stem, path, data["sample_index"])
 
     # AF2-Multimer: one file, keyed by model name, each value {iptm, ptm}.
     if data and all(isinstance(v, dict) and "iptm" in v for v in data.values()):

@@ -115,6 +115,10 @@ def detect_plddt_scale(values: Iterable[float]) -> str:
     observed = tuple(values)
     if not observed:
         raise ValueError("no B-factor/pLDDT values found in the model")
+    if any(not math.isfinite(value) or value < 0 for value in observed):
+        raise ValueError(
+            "B-factor column contains non-finite or negative values incompatible with pLDDT"
+        )
     if all(value == 0.0 for value in observed):
         raise NotAPredictedStructure(
             "B-factor/pLDDT values are uniformly zero; this is a placeholder "

@@ -2,16 +2,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 
-COMMAND_NAMES = (
-    "molcompose style",
-    "molcompose interface",
-    "molcompose interface all",
-    "molcompose focus",
-    "molcompose export",
-    "molcompose reset",
-)
-
-
 def test_installed_help_pages_exist():
     assert (ROOT / "src/docs/user/commands/molcompose.html").is_file()
     assert (ROOT / "src/docs/user/tools/molcompose.html").is_file()
@@ -20,9 +10,22 @@ def test_installed_help_pages_exist():
 def test_readme_links_to_the_complete_command_reference():
     readme = (ROOT / "README.md").read_text()
     assert "](docs/command-reference.md)" in readme
+
+
+def test_prediction_source_lists_cover_registered_adapters():
+    import re
+
+    from src.core.prediction import KNOWN_PREDICTORS
+
     reference = (ROOT / "docs/command-reference.md").read_text()
-    for name in COMMAND_NAMES:
-        assert name in reference, name
+    sources = reference.split("| Prediction source |", 1)[1].split("\n\n", 1)[0]
+    values = re.findall(r"^\| [^|]+ \| `([\w-]+)` \|$", sources, re.M)
+    assert sorted(values) == sorted(KNOWN_PREDICTORS - {"generic"})
+
+    help_page = (ROOT / "src/docs/user/commands/molcompose.html").read_text()
+    section = help_page.split('id="prediction-files"', 1)[1].split("</ul>", 1)[0]
+    for value in KNOWN_PREDICTORS:
+        assert f"<code>{value}</code>" in section, value
 
 
 def test_contributing_states_public_layout_and_governance():
@@ -102,8 +105,10 @@ def _panel_names() -> set[str]:
 
     chimerax_stubs.install()
     from src.core.presets import PRESETS
+    from src.ui.tool import METRIC_LABELS, STRUCTURE_COLOR_HINTS
 
     names.update(preset.display_name for preset in PRESETS.values())
+    names.update(METRIC_LABELS[scheme] for scheme in STRUCTURE_COLOR_HINTS)
     return names
 
 
@@ -138,37 +143,48 @@ def test_the_help_page_calls_things_what_the_panel_calls_them():
     )
 
 
-def test_the_command_page_documents_every_registered_subcommand():
-    """A command ChimeraX accepts and the help does not mention is invisible.
-
-    `blocks`, `color by` and `source` were all registered and all missing when
-    the Toolshed reviewer wrote about the tool page; nobody had looked at the
-    command page. The registry that matters is `pyproject.toml` — see
-    test_bundle_metadata — so that is what this reads.
-    """
+def test_command_references_match_the_registered_commands_and_arguments():
+    import html
     import re
+    import tomllib
+
+    from src.commands import _command_registry
+
+    registry = _command_registry()
+    manifest = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    metadata = manifest["tool"]["chimerax"]["command"]
+    assert registry.keys() == metadata.keys()
+
+    reference = (ROOT / "docs/command-reference.md").read_text()
+    assert "| Command | Category | Arguments | Description |" in reference
+    row_pattern = r"^\| `(molcompose[^`]*)` \| ([^|]+) \| ([^|]+) \| ([^|]+) \|$"
+    rows = re.findall(row_pattern, reference, re.M)
+    assert sorted(row[0] for row in rows) == sorted(registry)
+    for name, category, arguments, description in rows:
+        desc = registry[name][1]
+        assert category == metadata[name]["category"], name
+        assert description == desc.synopsis == metadata[name]["description"], name
+        expected = [key for key, _ in (*desc.required, *desc.optional, *desc.keyword)]
+        fields = [] if arguments == "—" else arguments.split(",")
+        actual = [arg.split()[0].strip("*") for arg in fields]
+        assert sorted(actual) == sorted(expected), name
 
     page = (ROOT / "src/docs/user/commands/molcompose.html").read_text()
-    declared = set(re.findall(
-        r'^\[tool\.chimerax\.command\."(molcompose [a-z0-9 ]+)"\]',
-        (ROOT / "pyproject.toml").read_text(), re.M,
-    ))
-    assert declared, "no commands found in pyproject.toml"
-    missing = sorted(name for name in declared if name not in page)
-    assert not missing, "registered but undocumented: " + ", ".join(missing)
+    headings = re.findall(r'<h2 id="([^"]+)">(molcompose[^<]*)</h2>', page)
+    assert sorted(name for _, name in headings) == sorted(registry)
+    for anchor, name in headings:
+        assert anchor == name.removeprefix("molcompose ").replace(" ", "-"), name
 
-
-def test_the_command_page_documents_every_export_keyword():
-    """An export option nobody can find is an option nobody has."""
-    import re
-
-    page = (ROOT / "src/docs/user/commands/molcompose.html").read_text()
-    source = (ROOT / "src/commands.py").read_text()
-    block = source[source.index('"molcompose export": ('):]
-    keywords = re.findall(r'\("(\w+)",\s*\w+Arg\)', block[:block.index("synopsis")])
-    assert "keyFontSize" in keywords, "the export block moved; fix this test"
-    missing = sorted(name for name in keywords if name not in page)
-    assert not missing, "export takes these and the help omits them: " + ", ".join(missing)
+    summary = html.unescape(page.split("<pre>", 1)[1].split("</pre>", 1)[0]).strip()
+    synopses = re.split(r"\n(?=molcompose)", summary)
+    names = sorted(registry, key=len, reverse=True)
+    documented = []
+    for syntax in synopses:
+        name = next(name for name in names if syntax == name or syntax.startswith(name + " "))
+        documented.append(name)
+        for keyword, _ in registry[name][1].keyword:
+            assert re.search(rf"\b{keyword}\b", syntax), (name, keyword)
+    assert sorted(documented) == sorted(registry)
 
 
 def test_the_help_page_puts_the_panel_in_the_menu_it_is_actually_in():

@@ -52,6 +52,8 @@ class _Host:
             value = ["show #1 cartoon"]
         elif command.startswith("molcompose buriedarea"):
             value = 976.8443517193655
+        elif command.startswith("molcompose flexibility"):
+            value = {"A:42": 1.0, "A:42A": 2.3}
         elif command.startswith("molcompose report "):
             target = Path(sys.argv[1])
             target.write_text('{"fixture": "written"}\n')
@@ -76,6 +78,12 @@ def _call(tmp_path, name, arguments):
                 await session.initialize()
                 return await session.call_tool(name, arguments)
     return asyncio.run(run())
+
+
+def test_stdio_flexibility_returns_angstroms_by_residue(tmp_path):
+    result = _call(tmp_path, "load_flexibility", {"path": str(tmp_path / "rmsf.csv")})
+    assert not result.is_error
+    assert result.structured_content["value"] == {"A:42": 1.0, "A:42A": 2.3}
 
 
 def test_stdio_characterise_preserves_steps_list(tmp_path):

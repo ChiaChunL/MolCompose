@@ -9,9 +9,13 @@ ligands or modified residues (extra PAE tokens) are rejected explicitly.
 """
 
 import json
+import zlib
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
+
+from .prediction import check_prediction_sample
 
 
 def ptm_term(pae, d0):
@@ -26,41 +30,62 @@ def d0_array(counts):
 PAE_JSON_KEYS = ("pae", "predicted_aligned_error", "token_pair_pae")
 
 
-def load_pae_matrix(path) -> np.ndarray:
+def load_pae_matrix(path, *, model_stem="") -> np.ndarray:
     """Load a PAE matrix from JSON, NPZ, or an AlphaFold result pickle."""
     path = Path(path)
+    try:
+        return _validated_matrix(_read_pae(path, model_stem))
+    except (OSError, EOFError, BadZipFile, zlib.error) as error:
+        raise ValueError(f"Could not read PAE file {path}: {error}") from error
+    except ValueError as error:
+        raise ValueError(f"{path.name}: {error}") from error
+
+
+def _read_pae(path, model_stem):
     if not path.is_file():
         raise ValueError(f"PAE file does not exist: {path}")
-    if path.suffix in (".pkl", ".pickle"):
-        # AlphaFold2-Multimer and ColabFold keep the matrix only here. Read
-        # through the restricted loader, which allows numpy's three
-        # reconstruction globals and refuses everything else — unpickling is
-        # code execution, and this file was found by searching a directory.
+    check_prediction_sample(model_stem, path)
+    suffix = path.suffix.lower()
+    if suffix == ".npz":
+        archive = np.load(path, allow_pickle=False)
+        if not isinstance(archive, np.lib.npyio.NpzFile):
+            raise ValueError("expected an NPZ archive")
+        with archive:
+            if "pae" not in archive.files:
+                raise ValueError("no 'pae' array in NPZ file")
+            if "sample_index" in archive.files:
+                check_prediction_sample(model_stem, path, archive["sample_index"].item())
+            return archive["pae"]
+    if suffix in (".pkl", ".pickle"):
         from .pickled import load_arrays
 
         data = load_arrays(path)
-        for key in PAE_JSON_KEYS:
-            if key in data:
-                return np.asarray(data[key], dtype=float)
-        raise ValueError(
-            f"no PAE matrix in {path.name} "
-            f"(expected one of {', '.join(repr(key) for key in PAE_JSON_KEYS)})"
-        )
-    if path.suffix == ".npz":
-        data = np.load(path)
-        if "pae" in data:
-            return np.asarray(data["pae"], dtype=float)
-        raise ValueError(f"no 'pae' array in NPZ file: {path}")
-    data = json.loads(path.read_text())
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        data = data[0]  # ColabFold wraps the dict in a list
+    else:
+        data = json.loads(path.read_text())
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            data = data[0]  # ColabFold wraps the dict in a list
+    if isinstance(data, dict) and "sample_index" in data:
+        check_prediction_sample(model_stem, path, data["sample_index"])
     for key in PAE_JSON_KEYS:
         if isinstance(data, dict) and key in data:
-            return np.asarray(data[key], dtype=float)
-    raise ValueError(
-        f"no PAE matrix found in {path} "
-        f"(expected one of {', '.join(repr(key) for key in PAE_JSON_KEYS)})"
-    )
+            return data[key]
+    raise ValueError(f"no PAE matrix found (expected one of {', '.join(map(repr, PAE_JSON_KEYS))})")
+
+
+def _validated_matrix(values):
+    try:
+        matrix = np.asarray(values)
+        if matrix.dtype.kind not in "iuf":
+            raise ValueError("expected real numbers")
+        matrix = np.asarray(matrix, dtype=float)
+    except (ValueError, TypeError, OverflowError) as error:
+        raise ValueError("PAE matrix must contain real numbers") from error
+    if matrix.ndim != 2 or not matrix.size or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError(f"PAE matrix must be nonempty and square, got shape {matrix.shape}")
+    # Reductions avoid allocating a second, matrix-sized Boolean mask.
+    if not (matrix.min() >= 0 and np.isfinite(matrix.max())):
+        raise ValueError("PAE values must be finite and nonnegative")
+    return matrix
 
 
 # pDockQ2 sigmoid fit (Zhu, Shenoy, Kundrotas & Elofsson, Bioinformatics 2023,
@@ -103,7 +128,16 @@ def pair_scores(
     `cb_coords` are per-residue Cbeta (Calpha for glycine) coordinates and
     `plddt` per-residue confidence on the 0-100 scale, both in PAE row order.
     """
-    pae = np.asarray(pae_matrix, dtype=float)
+    return _pair_scores(_validated_matrix(pae_matrix), residue_chains, cb_coords, plddt, pae_cutoff)
+
+
+def load_pair_scores(path, residue_chains, cb_coords, plddt, pae_cutoff=10.0, *, model_stem=""):
+    """Load and validate the matrix once for scoring and the reported mean PAE."""
+    matrix = load_pae_matrix(path, model_stem=model_stem)
+    return matrix, _pair_scores(matrix, residue_chains, cb_coords, plddt, pae_cutoff)
+
+
+def _pair_scores(pae, residue_chains, cb_coords, plddt, pae_cutoff):
     chains = np.asarray(residue_chains)
     coords = np.asarray(cb_coords, dtype=float)
     confidence = np.asarray(plddt, dtype=float)
@@ -113,11 +147,12 @@ def pair_scores(
             f"({len(coords)}) and pLDDT ({len(confidence)}) must describe the "
             "same residues"
         )
-    ipsae = ipsae_scores(pae, chains, pae_cutoff)
+    ipsae = _ipsae_scores(pae, chains, pae_cutoff)
     distances = np.sqrt(
         ((coords[:, None, :] - coords[None, :, :]) ** 2).sum(axis=2)
     )
-    unique = list(dict.fromkeys(chains.tolist()))
+    # ipSAE keys and their directional values use lexical chain order.
+    unique = sorted(set(chains.tolist()))
 
     scores = {}
     for index_1, chain_1 in enumerate(unique):
@@ -145,10 +180,10 @@ def pair_scores(
 
 def ipsae_scores(pae_matrix, residue_chains, pae_cutoff: float = 10.0) -> dict:
     """Per chain-pair ipSAE (d0res variant): both asymmetric values and the max."""
-    pae = np.asarray(pae_matrix, dtype=float)
-    chains = np.asarray(residue_chains)
-    if pae.ndim != 2 or pae.shape[0] != pae.shape[1]:
-        raise ValueError(f"PAE matrix must be square, got shape {pae.shape}")
+    return _ipsae_scores(_validated_matrix(pae_matrix), np.asarray(residue_chains), pae_cutoff)
+
+
+def _ipsae_scores(pae, chains, pae_cutoff):
     if pae.shape[0] != len(chains):
         raise ValueError(
             f"PAE matrix has {pae.shape[0]} tokens but the model has "

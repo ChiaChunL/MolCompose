@@ -148,9 +148,10 @@ all of them refuse rather than mislead:
   tool will not pick. Say which one you read when you report the number.
   The overall MM/PBSA total is printed for reference and is *not* comparable
   with the predicted ΔG — no entropy term, and it moves with the dielectric.
-- `load_flexibility` — `gmx rmsf -res` output, how much each residue moves.
-  Needs the chains in order, because gmx restarts its numbering at each one.
-  Not a contribution: a mobile residue may be a loop far from the interface.
+- `load_flexibility` imports per-residue RMSF in Å. An OpenMM analysis CSV
+  or TSV supplies chain, residue number, optional insertion code, and a value
+  column named `rmsf_A` or `rmsf_nm`. The optional `chains` argument filters
+  table rows. For `gmx rmsf -res` XVG output, specify the chains in block order.
 - Both MD loaders want the structure the simulation ran on — the repaired PDB,
   not the deposited entry, whose gaps make the residues disagree.
 
@@ -180,6 +181,11 @@ shows *where* the design and the reference differ, DockQ says how much. One
 without the other is a picture with no number, or a number with no picture.
 
 ## Figures
+
+For protein hydrophobicity or secondary structure, use `compose_figure` with
+the goal `hydrophobicity` or `secondary`. Both colour the full protein in
+the current view. The expert tool `color_structure` also accepts
+`scope="interface"` after interface detection.
 
 Prefer `export_artifact`: it asks before overwriting the image or any sidecar
 and always saves the canonical recipe and provenance sidecar. `export_figure`

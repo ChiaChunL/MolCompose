@@ -82,6 +82,24 @@ def _call(app, name, arguments=None):
     return asyncio.run(app.call_tool(name, arguments or {})).structured_content
 
 
+def test_rmsf_import_uses_table_chain_ids_and_requests_xvg_order(scenario_server):
+    app, client = scenario_server(
+        _Route("molcompose flexibility", _payload({"B:23": 1.4})),
+    )
+    table = _call(app, "load_external_evidence", {
+        "kind": "flexibility", "path": "/runs/per residue.csv", "model": "#2",
+    })
+    assert table["status"] == "completed"
+    assert 'molcompose flexibility "/runs/per residue.csv" model #2' in client.commands
+
+    xvg = _call(app, "load_external_evidence", {
+        "kind": "flexibility", "path": "/runs/per residue.xvg", "model": "#2",
+    })
+    assert xvg["status"] == "needs_input"
+    assert "file order" in xvg["question"]
+    assert all("per residue.xvg" not in command for command in client.commands)
+
+
 def test_two_open_models_require_a_choice_before_composing(scenario_server):
     app, _client = scenario_server(
         _Route("info models", _payload(_models("#1", "#2"))),
@@ -92,6 +110,36 @@ def test_two_open_models_require_a_choice_before_composing(scenario_server):
 
     assert outcome["status"] == "needs_input"
     assert outcome["choices"] == ["#1", "#2"]
+
+
+@pytest.mark.parametrize("scheme", ["hydrophobicity", "secondary"])
+def test_residue_colour_does_not_apply_a_preset_or_need_an_interface(scenario_server, scheme):
+    command = f"molcompose color by {scheme} model #2"
+    app, client = scenario_server(
+        _Route("info models", _payload(_models("#2"))),
+        _Route("info chains", _payload(_chains("#2", "A"))),
+        _Route(command, _payload({"residues": 12})),
+    )
+    result = _call(app, "compose_figure", {"goal": scheme})
+    assert result["status"] == "completed"
+    assert result["color_scheme"] == scheme
+    assert result["result"]["value"] == {"residues": 12}
+    assert command in client.commands
+    assert not any(
+        cmd.startswith(("molcompose blocks", "molcompose style")) for cmd in client.commands
+    )
+
+
+@pytest.mark.parametrize("mode", ["default", "cel"])
+def test_lighting_changes_the_scene_without_selecting_or_recolouring_a_model(scenario_server, mode):
+    command = f"molcompose lighting {mode}"
+    app, client = scenario_server(_Route(command, _payload(mode)))
+    result = _call(app, "compose_figure", {"goal": f"{mode}-lighting"})
+    assert result["status"] == "completed"
+    assert result["lighting"] == mode
+    assert result["result"]["value"] == mode
+    assert [c for c in client.commands if c != "usage molcompose"
+            and not c.startswith("molcompose source")] == [command]
 
 
 def test_six_chain_complex_returns_contacting_pair_choices(scenario_server):
@@ -180,6 +228,7 @@ def test_predicted_structure_without_pae_keeps_the_skipped_reason(scenario_serve
     summary = {
         "model": "#1",
         "steps": ["interface", "confidence"],
+        "confidence": {"ptm": 0.86, "iptm_global": 0.79},
         "skipped": {
             "interface_scores": (
                 "no PAE file found next to prediction.pdb; ipSAE, pDockQ2 and "
@@ -196,15 +245,24 @@ def test_predicted_structure_without_pae_keeps_the_skipped_reason(scenario_serve
             "contact_pairs": 20,
         },
     }
-    app, _client = scenario_server(
+    app, client = scenario_server(
         _Route("info models", _payload(_models("#1"))),
         _Route("info chains", _payload(_chains("#1", "A", "D"))),
         _Route("molcompose characterise", _payload(summary)),
     )
 
-    outcome = _call(app, "analyse_interface")
+    outcome = _call(app, "analyse_interface", {
+        "predictor": "esmfold2",
+        "summary_file": "/data/run 1/summary.json",
+    })
 
     assert outcome["status"] == "completed"
+    assert outcome["result"]["confidence"] == summary["confidence"]
+    assert any(
+        command.startswith("molcompose characterise")
+        and 'predictor esmfold2 summaryFile "/data/run 1/summary.json"' in command
+        for command in client.commands
+    )
     assert "PAE" in outcome["result"]["skipped"]["interface_scores"]
     assert outcome["next_steps"] == [
         "compose_figure",

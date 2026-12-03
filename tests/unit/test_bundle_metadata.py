@@ -19,10 +19,12 @@ def test_pyproject_declares_all_public_commands_and_tool():
     assert set(commands) == {
         "molcompose",
         "molcompose style",
+        "molcompose lighting",
         "molcompose interface",
         "molcompose interface all",
         "molcompose blocks",
         "molcompose focus",
+        "molcompose focus model",
         "molcompose export",
         "molcompose capabilities",
         "molcompose color by",
@@ -45,6 +47,27 @@ def test_pyproject_declares_all_public_commands_and_tool():
         "molcompose seqcolor",
     }
     assert set(data["tool"]["chimerax"]["tool"]) == {"MolCompose"}
+
+
+def test_model_closure_forgets_only_molcompose_selections_in_session_files():
+    from unittest.mock import Mock
+
+    from src import bundle_api
+
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["tool"]["chimerax"]["custom-init"]
+    session = Mock(_molcompose_selector_cleanup=None)
+    bundle_api.initialize(session, None)
+    bundle_api.initialize(session, None)
+    add = session.toolshed.triggers.add_handler
+    add.assert_called_once()
+    event, callback = add.call_args.args
+    assert event == "selector deregistered"
+    callback(event, "my_selection")
+    callback(event, "mc1_2_ifaceA")
+    session.basic_actions.remove.assert_called_once_with("mc1_2_ifaceA")
+    bundle_api.finish(session, None)
+    add.return_value.remove.assert_called_once()
 
 
 def test_the_installed_version_and_the_reported_version_are_the_same():

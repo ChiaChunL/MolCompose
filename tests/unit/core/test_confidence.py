@@ -28,6 +28,12 @@ def test_rejects_values_above_plddt_range():
         detect_plddt_scale([12.0, 180.0])
 
 
+@pytest.mark.parametrize("invalid", [-1.0, float("inf"), float("nan")])
+def test_negative_or_nonfinite_confidence_is_unknown(invalid):
+    with pytest.raises(ValueError, match="incompatible with pLDDT"):
+        detect_plddt_scale([80.0, invalid])
+
+
 def test_rejects_empty_values():
     with pytest.raises(ValueError, match="no B-factor/pLDDT values"):
         detect_plddt_scale([])

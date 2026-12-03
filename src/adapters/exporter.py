@@ -80,6 +80,15 @@ class ExportOptions:
         return self.path.with_suffix(".cxc")
 
     @property
+    def output_targets(self) -> tuple[tuple[Path, str], ...]:
+        targets = [(self.path, "")]
+        if self.save_session:
+            targets.append((self.session_path, "the ChimeraX session this export would also write"))
+        if self.save_recipe:
+            targets.append((self.recipe_path, "the command recipe this export would also write"))
+        return tuple(targets)
+
+    @property
     def print_size_mm(self) -> tuple[float, float]:
         """What the pixel dimensions come to on paper at the stamped dpi."""
         dpi = self.dpi or 300
@@ -97,24 +106,15 @@ def _validate_targets(options: ExportOptions) -> None:
     parent = options.path.parent
     if not parent.is_dir():
         raise ValueError(f"output directory does not exist: {parent}")
-    if options.path.is_dir():
-        raise ValueError(f"export target is a directory: {options.path}")
     # Each target carries what it is for, because two of the three are files
     # the user did not name. Exporting figure.tif after figure.png refused with
     # "output file already exists: figure.cxc" — true, and baffling: the .cxc
     # is the recipe sidecar, whose name comes from the image's stem and so
     # collides across formats. Naming the role makes the refusal actionable.
-    targets = [(options.path, "")]
-    if options.save_session:
-        targets.append((options.session_path, "the ChimeraX session this export "
-                                              "would also write"))
-    if options.save_recipe:
-        targets.append((options.recipe_path, "the command recipe this export "
-                                             "would also write"))
-    if not options.overwrite:
-        for target, role in targets:
-            if not target.exists():
-                continue
+    for target, role in options.output_targets:
+        if target.is_dir():
+            raise ValueError(f"export target is a directory: {target}")
+        if not options.overwrite and target.exists():
             if role:
                 raise FileExistsError(
                     f"{role} already exists: {target} — pass 'overwrite true', "

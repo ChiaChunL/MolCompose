@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .assistant import (
+    INTERFACE_FIGURE_GOALS,
     artifact_quality,
     choose_interface,
     compatibility_status,
@@ -26,11 +27,13 @@ from .chimerax import (
     log_text,
 )
 from .contracts import (
+    COLOR_SCHEME_VALUES,
     CRITERION_VALUES,
     DDG_FORMAT_VALUES,
     EXTERNAL_UPLOAD,
     HOTSPOT_METRIC_VALUES,
     INTERACTION_TYPE_VALUES,
+    LIGHTING_VALUES,
     LOCAL_WRITE,
     OPEN_WORLD_MUTATION,
     PREDICTOR_VALUES,
@@ -43,6 +46,8 @@ from .contracts import (
     AnalysisResult,
     AssistantOutcome,
     ChainGroup,
+    ColorScheme,
+    ColorScope,
     Criterion,
     DdgFormat,
     DisplayResult,
@@ -57,6 +62,7 @@ from .contracts import (
     InteractionSelection,
     KeyFontSize,
     Labels,
+    LightingMode,
     MinimumArea,
     ModelListResult,
     OperationResult,
@@ -164,7 +170,7 @@ def _server_instructions(profile: ServerProfile) -> str:
         "warning. Then prefer `analyse_interface`: it selects only an "
         "unambiguous model and chain pair, or returns choices, before "
         "running the complete characterisation battery. Use "
-        "`compose_figure` only selects a tested preset. Call "
+        "`compose_figure` for a preset or residue colour scheme. Call "
         "`render_preview` and inspect whether the "
         "subject is cropped, labels overlap, or a colour key is unreadable. "
         "If the preview is unavailable or ambiguous, say that you cannot "
@@ -273,6 +279,18 @@ def _model_suffix(model: str | None) -> str:
     """
     checked = model_spec(model)
     return f" model {checked}" if checked else ""
+
+
+def _prediction_options(
+    predictor: str, summary_file: str | None, pae_file: str | None = None,
+) -> str:
+    checked = enum_value(predictor, PREDICTORS, "predictor")
+    options = f" predictor {checked}" if checked != "generic" else ""
+    if pae_file:
+        options += f" paeFile {quote_path(pae_file)}"
+    if summary_file:
+        options += f" summaryFile {quote_path(summary_file)}"
+    return options
 
 
 def build_style_command(preset: str, model: str | None = None,
@@ -385,13 +403,17 @@ def build_hotspots_command(
     return command
 
 
-def build_flexibility_command(path, chains: str, model: str | None = None) -> str:
-    """`chains` is one per block of the file, ordered — see cmd_flexibility."""
-    checked_chains = ",".join(chain_ids(chains, "chains"))
-    return (
-        f"molcompose flexibility {quote_path(path)} chains {checked_chains}"
-        f"{_model_suffix(model)}"
-    )
+def _rmsf_table(path) -> bool:
+    return Path(path).suffix.lower() in {".csv", ".tsv"}
+
+
+def build_flexibility_command(path, chains: str | None = None, model: str | None = None) -> str:
+    if chains is None and not _rmsf_table(path):
+        raise ValueError("XVG files require one chain ID per block in file order")
+    command = f"molcompose flexibility {quote_path(path)}"
+    if chains is not None:
+        command += f" chains {','.join(chain_ids(chains, 'chains'))}"
+    return command + _model_suffix(model)
 
 
 def name_block_rows(value) -> list[dict] | None:
@@ -945,6 +967,34 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         )
         return with_log(text, value, commands=command_list(value))
 
+    def _display_operation(command: str) -> OperationResult:
+        value, text = _invoke(command)
+        result = with_log(text, value)
+        if value is not NO_VALUE:
+            result["value"] = value
+        return result
+
+    @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
+    def set_lighting(mode: LightingMode) -> OperationResult:
+        """Switch the entire 3D view to Cel lighting or restore its previous lighting."""
+        mode = one_of(mode, LIGHTING_VALUES, "mode")
+        return _display_operation(f"molcompose lighting {mode}")
+
+    @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
+    def color_structure(
+        scheme: ColorScheme, model: str | None = None, scope: ColorScope = "all"
+    ) -> OperationResult:
+        """Colour protein residues by Kyte–Doolittle hydrophobicity or secondary
+        structure (helix, strand and coil). Keeps the current representation.
+        The default covers all protein residues; interface scope requires a
+        detected interface."""
+        scheme = one_of(scheme, COLOR_SCHEME_VALUES, "scheme")
+        scope = one_of(scope, ("all", "interface"), "scope")
+        command = f"molcompose color by {scheme}{_model_suffix(model)}"
+        if scope == "interface":
+            command += " scope interface"
+        return _display_operation(command)
+
     @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
     def characterise_interface(
         group_a: ChainGroup,
@@ -953,6 +1003,9 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         distance: Distance = 4.5,
         criterion: Criterion = "heavy",
         style: bool = True,
+        predictor: Predictor = "generic",
+        pae_file: str | None = None,
+        summary_file: str | None = None,
     ) -> AnalysisResult:
         """PREFERRED entry point for describing a protein-protein interface.
 
@@ -962,6 +1015,10 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         disulfide), buried surface area, predicted binding free energy and Kd,
         the residues burying the most surface, prediction-confidence metrics when
         the model is predicted, and the publication figure.
+
+        Use `predictor` to select the confidence file layout. Either file
+        may be supplied explicitly. A summary can provide pTM and ipTM
+        even when the prediction does not include PAE.
 
         The summary is returned as values — `interface`, `interactions`,
         `buried_area`, `affinity`, `hotspots`, `confidence`,
@@ -992,6 +1049,7 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
             command += f" criterion {checked_criterion}"
         if not style:
             command += " style false"
+        command += _prediction_options(predictor, summary_file, pae_file)
         value, text = _invoke(command)
         # `cmd_characterise` already builds exactly this summary, `skipped`
         # entries and all, and it crosses the bridge as a nested JSON object.
@@ -1061,7 +1119,7 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         Returns `commands`: the ChimeraX commands issued."""
         if target not in ("model", "interface"):
             raise ValueError("target must be model or interface")
-        value, text = _invoke(f"molcompose focus {target}{_model_suffix(model)}")
+        value, text = _invoke(f"molcompose focus target {target}{_model_suffix(model)}")
         return with_log(text, value, commands=command_list(value))
 
     @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
@@ -1195,29 +1253,21 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
     @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
     def load_flexibility(
         path: str,
-        chains: str,
+        chains: str | None = None,
         model: str | None = None,
     ) -> OperationResult:
-        """Load per-residue RMS fluctuation written by `gmx rmsf -res` — how
-        much each residue moves over an MD trajectory. It is the one thing
-        every other metric here is blind to: they describe a single
-        conformation, this describes how much that conformation moves.
+        """Load per-residue RMS fluctuation onto the structure used for MD.
 
-        `chains` names one chain per block of the file, in the order the
-        selection was written, as in 'A,D'. It is required because
-        `gmx rmsf -res` restarts its numbering at each chain — a two-chain file
-        reads 1..110 then 1..89, not 1..199 — and nothing in the file says
-        which chain is which.
-
-        Load MD output onto the structure the simulation ran on, not the
-        deposited entry: a repaired structure has residues a crystal structure
-        lacks, and the counts are checked rather than trimmed to fit.
-
-        Fluctuation is not a contribution. A residue that moves a great deal
-        may be a loop nowhere near the interface, and one that barely moves may
-        just be buried in the core. Colour it with 'rmsf'."""
+        OpenMM analysis tables (CSV or TSV) supply chain IDs, residue numbers
+        and RMSF units. Omit `chains` to load all rows, or filter by chain IDs
+        such as 'A,D'. For GROMACS `gmx rmsf -res` XVG, supply one chain ID
+        per block in its original order. Returns the imported RMSF values
+        in Å under `value`, keyed by chain and residue (for example, A:42A)."""
         value, text = _invoke(build_flexibility_command(path, chains, model))
-        return present_analysis(with_log(text, value))
+        result = present_analysis(with_log(text, value))
+        if isinstance(value, dict):
+            result["value"] = value
+        return result
 
     @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
     def load_ddg(
@@ -1330,18 +1380,23 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
 
     @expose_tool("expert", annotations=SESSION_MUTATION, structured_output=True)
     def compute_ipsae(
-        pae_file: str,
+        pae_file: str | None = None,
         model: str | None = None,
         pae_cutoff: PaeCutoff = 10.0,
+        predictor: Predictor = "generic",
+        summary_file: str | None = None,
     ) -> AnalysisResult:
         """ipSAE interface scores (Dunbrack 2025, d0res variant) from a
-        prediction's PAE file (AF2/AF3/ColabFold JSON or Boltz NPZ).
+        prediction's PAE file. Supply its path or discover the companion
+        file for the open model and predictor. An optional summary adds ipTM.
 
         Returns `interface_scores`, keyed by chain pair ("A-B"), each with its
         ipSAE, pDockQ2 and LIS values."""
-        command = f"molcompose ipsae {quote_path(pae_file)}{_model_suffix(model)}"
+        path_arg = f" {quote_path(pae_file)}" if pae_file else ""
+        command = f"molcompose ipsae{path_arg}{_model_suffix(model)}"
         if pae_cutoff != 10.0:
             command += f" paeCutoff {pae_cutoff:g}"
+        command += _prediction_options(predictor, summary_file)
         value, text = _invoke(command)
         return present_analysis(
             with_log(
@@ -1390,23 +1445,20 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         model: str | None = None,
         predictor: Predictor = "generic",
         pae_file: str | None = None,
+        summary_file: str | None = None,
     ) -> AnalysisResult:
         """Report whether a structure is experimental or predicted and exactly which
         analyses it supports, with a reason for each that it does not. Call this
         first when you do not know a structure's provenance: it prevents asking
         for confidence metrics on a crystal structure or PAE-derived scores
-        without a PAE matrix. `predictor` guides the search for a companion PAE
-        file: alphafold-server, alphafold-db, colabfold, boltz or generic.
+        without a PAE matrix. `predictor` guides the search for matching
+        confidence files, including Mol-1, OpenDDE and ESMFold2 Fast or Full.
 
         Returns `capabilities`: `kind` (experimental / predicted / unknown),
         `detail`, any `pae_file` found, the `available` analyses, and
         `unavailable` mapping each unsupported metric to the reason."""
         command = f"molcompose capabilities{_model_suffix(model)}"
-        checked_predictor = enum_value(predictor, PREDICTORS, "predictor")
-        if checked_predictor != "generic":
-            command += f" predictor {checked_predictor}"
-        if pae_file:
-            command += f" paeFile {quote_path(pae_file)}"
+        command += _prediction_options(predictor, summary_file, pae_file)
         value, text = _invoke(command)
         return present_analysis(
             with_log(
@@ -1543,9 +1595,10 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
     ) -> DisplayResult:
         """Write the per-residue colouring as an SCF file for the ChimeraX
         Sequence Viewer, so the same quantity that colours the structure can be
-        read along the sequence. `source` is interface, plddt, ddg, dsasa or
-        bfactor. One file per chain; positions are alignment columns, not
-        residue numbers.
+        read along the sequence. Use plddt for predictions and bfactor for
+        experimental structures. Interface and dsasa require a detected
+        interface. Sources ddg, mmpbsa and rmsf use data loaded for the
+        selected model. One file is written per chain.
 
         Returns `commands`: the ChimeraX commands issued."""
         command = f"molcompose seqcolor{' ' + quote_path(path) if path else ''}"
@@ -1658,11 +1711,12 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         criterion: Criterion = "heavy",
         style: bool = True,
         ctx: Context = None,
+        predictor: Predictor = "generic",
+        pae_file: str | None = None,
+        summary_file: str | None = None,
     ) -> AssistantOutcome:
-        """Characterise one unambiguous interface or return concrete choices.
-
-        Explicit groups are kept. Without them, automatic selection happens
-        only for one two-chain model or one contacting pair.
+        """Characterise the selected groups or a unique chain pair. Supply the
+        predictor, PAE or summary paths to use a specific prediction sample.
         """
         listing = list_models(ctx)
         decision = choose_interface(
@@ -1697,6 +1751,9 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
             distance=distance,
             criterion=criterion,
             style=style,
+            predictor=predictor,
+            pae_file=pae_file,
+            summary_file=summary_file,
         )
         return {
             **decision,
@@ -1716,11 +1773,11 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
         model: str | None = None,
         ctx: Context = None,
     ) -> AssistantOutcome:
-        """Map a figure goal to an existing preset and apply it.
-
-        No visual style is invented. Interface-dependent goals refuse to run
-        until an interface exists; use ``analyse_interface`` first.
-        """
+        """Apply a preset, residue colour scheme, or scene-wide cel-lighting/default-lighting."""
+        plan = figure_plan(goal, interface_ready=False)
+        if "lighting" in plan:
+            _remember_client(ctx)
+            return {**plan, "result": set_lighting(plan["lighting"])}
         listing = list_models(ctx)
         models = [
             row.get("spec")
@@ -1741,16 +1798,19 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
                 "question": f"Model {model} is not open. Which model should be styled?",
                 "choices": models,
             }
-        try:
-            blocks = list_blocks(model=model).get("blocks")
-        except ChimeraXCommandError as error:
-            if not str(error).startswith("Detect an interface first"):
-                raise
-            blocks = []
-        plan = figure_plan(goal, interface_ready=bool(blocks))
+        if goal in INTERFACE_FIGURE_GOALS:
+            try:
+                if list_blocks(model=model).get("blocks"):
+                    plan = figure_plan(goal, interface_ready=True)
+            except ChimeraXCommandError as error:
+                if not str(error).startswith("Detect an interface first"):
+                    raise
         if plan["status"] != "completed":
             return plan
-        result = apply_style(plan["preset"], model=model)
+        if "color_scheme" in plan:
+            result = color_structure(plan["color_scheme"], model=model)
+        else:
+            result = apply_style(plan["preset"], model=model)
         return {**plan, "model": model, "result": result}
 
     @expose_tool("assistant", annotations=LOCAL_WRITE, structured_output=True)
@@ -1867,10 +1927,10 @@ def create_server(chimerax_url: str = "http://127.0.0.1:3000",
                     "message": str(error),
                 }
         elif kind == "flexibility":
-            if not chains:
+            if not chains and not _rmsf_table(path):
                 return {
                     "status": "needs_input",
-                    "question": "The ordered flexibility chains are required.",
+                    "question": "Which chains correspond to the XVG blocks, in file order?",
                     "choices": ["A,D"],
                 }
             result = load_flexibility(path, chains=chains, model=model)

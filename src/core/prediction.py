@@ -23,13 +23,17 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# These predictors share Protenix sample filenames. FoldInterface can store
+# the same sample's PAE separately as a compressed NPZ.
+SAMPLE_LAYOUT_PREDICTORS = ("mol-1", "opendde", "esmfold2")
+
 # Companion-file patterns per predictor. Formatted with the structure file's
 # stem, plus `base` and `sample` for predictors that name the PAE file after a
 # different stem than the structure (see _stem_parts).
 PAE_PATTERNS = {
     "alphafold-server": ("{base}_full_data_{index}.json", "{stem}_full_data_*.json",
                          "*_full_data_*.json"),
-    "alphafold3": ("{base}_confidences.json",),
+    "alphafold3": ("{base}_confidences.json", "{stem}_confidences.json"),
     "alphafold-db": ("{stem}-predicted_aligned_error*.json", "*predicted_aligned_error*.json"),
     # `{scored}` first, and it is the only pattern here that identifies a
     # replicate. ColabFold writes five ranks into one directory and names the
@@ -39,7 +43,8 @@ PAE_PATTERNS = {
     "colabfold": ("{scored}.json", "{stem}_scores*.json", "*_scores_rank_*.json",
                   "{allof}.pickle"),
     "boltz": ("pae_{stem}.npz", "pae_*.npz"),
-    "protenix": ("{base}_full_data_{sample}.json", "{base}_full_data_*.json"),
+    "protenix": ("{base}_full_data_{sample}.json", "{base}_pae_{sample}.npz"),
+    "esmfold2": ("{base}_pae_{sample}.npz", "{base}_full_data_{sample}.json"),
     # AlphaFold2-Multimer and Chai-1 name theirs by prefix substitution:
     #   unrelaxed_model_2_multimer_v3_pred_0.cif -> pae_model_2_...pred_0.json
     #   pred.model_idx_2.cif                     -> pae_model_idx_2.npz
@@ -65,6 +70,7 @@ PAE_PATTERNS = {
         "{base}_full_data_{sample}.json",    # Protenix
         "pae_{stem}.npz",                    # Boltz
         "{base}_confidences.json",           # AlphaFold 3, local
+        "{stem}_confidences.json",
         "{scored}.json",                     # ColabFold
         "pae_{tag}.json",                    # AlphaFold2-Multimer, exported
         "result_{tag}.pkl",                  # AlphaFold2-Multimer, native
@@ -85,10 +91,46 @@ PAE_PATTERNS = {
     ),
 }
 
+KNOWN_PREDICTORS = frozenset(PAE_PATTERNS) | frozenset(SAMPLE_LAYOUT_PREDICTORS)
+
 # A trailing sample index, however the predictor spells it:
 #   fold_x_model_0  ·  x_model_0  ·  x_sample_0  ·  x_model
 _SAMPLE_SUFFIX = re.compile(r"^(?P<base>.+?)_(?:(?P<kind>model|sample)_)?(?P<index>\d+)$")
 _BARE_MODEL = re.compile(r"^(?P<base>.+?)_model$")
+_MODEL_INDEX = re.compile(r"(?:^|_)(sample|model)_(\d+)$")
+_COMPANION_INDEX = re.compile(
+    r"(?:^|_)(?:sample|model|full_data|summary_confidences)_(\d+)"
+    r"(?:_(?:pae|scores|summary|ranking|confidences|summary_confidences)|\.pae)?$"
+)
+
+
+def prediction_stem(path) -> str:
+    if not path:
+        return ""
+    path = Path(path)
+    if path.suffix.lower() == ".gz":
+        path = path.with_suffix("")
+    return path.stem
+
+
+def check_prediction_sample(model_stem, path, sample_index=None):
+    """Reject conflicting replicate IDs while allowing explicitly selected unlabelled files."""
+    model = _MODEL_INDEX.search(model_stem)
+    companion = _COMPANION_INDEX.search(Path(path).stem)
+    model_index = int(model[2]) if model else None
+    file_index = int(companion[1]) if companion else None
+    if model_index is not None and file_index is not None and file_index != model_index:
+        raise ValueError(
+            f"{Path(path).name} identifies sample {file_index}, "
+            f"but {model_stem} identifies sample {model_index}"
+        )
+    expected = model_index if model else file_index
+    if sample_index is not None and expected is not None:
+        if not str(sample_index).isdecimal() or int(sample_index) != expected:
+            raise ValueError(
+                f"{Path(path).name} declares sample_index={sample_index!s}, "
+                f"but {model_stem if model else Path(path).name} identifies sample {expected}"
+            )
 
 # Prefixes a predictor puts on the *structure* and not on its companion files:
 #   AlphaFold2  unrelaxed_model_2_… / relaxed_model_2_…  -> pae_model_2_…
@@ -216,22 +258,57 @@ def _ranked_model_name(path: Path) -> str | None:
     return name if isinstance(name, str) else None
 
 
-def find_pae_file(structure_path, predictor: str = "generic") -> str | None:
-    """Look next to the structure for the predictor's PAE/confidence file."""
+def _companion_names(path, predictor, table):
+    if path.suffix.lower() == ".gz":
+        path = path.with_suffix("")
+    stem = _ranked_model_name(path) or path.stem
+    parts = _stem_parts(stem)
+    replicate = _MODEL_INDEX.search(stem)
+    indexed_sample = replicate is not None and replicate[1] == "sample"
+    if indexed_sample:
+        parts["sample"] = f"sample_{replicate[2]}"
+    if predictor in SAMPLE_LAYOUT_PREDICTORS:
+        if not indexed_sample:
+            return
+        patterns = table.get(predictor, table["protenix"])
+        for pattern in patterns:
+            if "*" not in pattern:
+                yield pattern.format(stem=stem, **parts)
+        return
+
+    layout = predictor
+    if predictor == "generic" and indexed_sample:
+        layout = "protenix"
+    preferred = table.get(layout, ()) if layout != "generic" else ()
+    for pattern in (*preferred, *table["generic"]):
+        name = pattern.format(stem=stem, **parts)
+        if replicate:
+            # An indexed model must keep its identifier even when its exact file is absent.
+            fields = ("{stem}", "{tag}", "{scored}", "{allof}",
+                      "{sample}" if indexed_sample else "{index}")
+            if "*" in name or not any(field in pattern for field in fields):
+                continue
+        yield name
+
+
+def _find_companion(structure_path, predictor, table):
     if not structure_path:
         return None
     path = Path(structure_path)
     folder = path.parent
     if not folder.is_dir():
         return None
-    stem = _ranked_model_name(path) or path.stem
-    parts = _stem_parts(stem)
-    patterns = PAE_PATTERNS.get(predictor, ()) + PAE_PATTERNS["generic"]
-    for pattern in patterns:
-        for candidate in sorted(folder.glob(pattern.format(stem=stem, **parts))):
+    for name in _companion_names(path, predictor, table):
+        candidates = sorted(folder.glob(name)) if "*" in name else (folder / name,)
+        for candidate in candidates:
             if candidate.is_file() and candidate != path:
                 return str(candidate)
     return None
+
+
+def find_pae_file(structure_path, predictor: str = "generic") -> str | None:
+    """Look next to the structure for the predictor's PAE/confidence file."""
+    return _find_companion(structure_path, predictor, PAE_PATTERNS)
 
 
 def find_summary_file(structure_path, predictor: str = "generic") -> str | None:
@@ -246,20 +323,7 @@ def find_summary_file(structure_path, predictor: str = "generic") -> str | None:
     """
     from .summary import SUMMARY_PATTERNS
 
-    if not structure_path:
-        return None
-    path = Path(structure_path)
-    folder = path.parent
-    if not folder.is_dir():
-        return None
-    stem = _ranked_model_name(path) or path.stem
-    parts = _stem_parts(stem)
-    patterns = SUMMARY_PATTERNS.get(predictor, ()) + SUMMARY_PATTERNS["generic"]
-    for pattern in patterns:
-        for candidate in sorted(folder.glob(pattern.format(stem=stem, **parts))):
-            if candidate.is_file() and candidate != path:
-                return str(candidate)
-    return None
+    return _find_companion(structure_path, predictor, SUMMARY_PATTERNS)
 
 
 def expected_names(structure_path, predictor: str = "generic", kind: str = "pae"):
@@ -280,11 +344,8 @@ def expected_names(structure_path, predictor: str = "generic", kind: str = "pae"
     if path is None:
         return ()
     table = PAE_PATTERNS if kind == "pae" else SUMMARY_PATTERNS
-    patterns = table.get(predictor, ()) + table["generic"]
-    parts = _stem_parts(path.stem)
     names, seen = [], set()
-    for pattern in patterns:
-        name = pattern.format(stem=path.stem, **parts)
+    for name in _companion_names(path, predictor, table):
         if "*" in name or name in seen:
             continue
         seen.add(name)
@@ -371,7 +432,9 @@ def assess(
         for metric in PAE_METRICS:
             unavailable[metric] = (
                 "needs the prediction's PAE matrix (AlphaFold *_full_data_*.json, "
-                "ColabFold *_scores*.json or Boltz pae_*.npz) — pass it to "
+                "ColabFold *_scores*.json, Boltz pae_*.npz, "
+                "Protenix/Mol-1/OpenDDE *_full_data_sample_N.json, or "
+                "FoldInterface *_pae_sample_N.npz) — pass it to "
                 "molcompose ipsae"
             )
     for metric in REFERENCE_METRICS:

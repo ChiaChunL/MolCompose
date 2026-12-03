@@ -2,77 +2,78 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MolCompose</title>
+<title>MolCompose command reference</title>
 </head>
 <body>
-<h1>MolCompose commands</h1>
+<h1>MolCompose command reference</h1>
 
-<p>MolCompose composes reproducible, publication-oriented protein structure
-figures. Every panel action in the
-<a href="../tools/molcompose.html">MolCompose tool</a> runs one of the commands
-below, so the ChimeraX Log always contains a complete, replayable recipe.</p>
+<p>Use these ChimeraX commands to analyse protein interfaces, import results
+and prepare figures. The <a href="../tools/molcompose.html">MolCompose tool
+guide</a> describes the corresponding panel controls.</p>
 
 <h2>Command summary</h2>
 <pre>
+molcompose
 molcompose style &lt;preset&gt; [model &lt;model-spec&gt;] [labels &lt;n&gt;]
-                 [references &lt;model-spec,...&gt;] [align &lt;chain&gt;] [partner &lt;chain&gt;]
+                 [rankBy dsasa|energy] [references &lt;model-spec,...&gt;] [align &lt;chain&gt;] [partner &lt;chain&gt;]
+molcompose lighting cel|default
 molcompose interface &lt;group-a&gt; &lt;group-b&gt; [model &lt;model-spec&gt;]
-                     [distance 4.5] [criterion heavy]
-molcompose interface all [model &lt;model-spec&gt;] [distance 4.5]
-molcompose focus [model|interface] [model &lt;model-spec&gt;]
+                     [distance &lt;cutoff&gt;] [criterion heavy|cbeta|vdw]
+molcompose interface all [model &lt;model-spec&gt;] [distance &lt;cutoff&gt;] [criterion heavy|cbeta|vdw]
+molcompose focus [target model|interface|faceon|openbook] [model &lt;model-spec&gt;]
+molcompose focus model [&lt;structure&gt;] [model &lt;model-spec&gt;] [target model|interface|faceon|openbook]
 molcompose hbonds [model &lt;model-spec&gt;] [off false]
 molcompose contacts [model &lt;model-spec&gt;] [off false]
 molcompose characterise &lt;group-a&gt; &lt;group-b&gt; [model &lt;model-spec&gt;]
-                       [distance 4.5] [criterion heavy] [style true]
+                       [distance &lt;cutoff&gt;] [criterion heavy|cbeta|vdw] [style true]
+                       [predictor &lt;name&gt;] [paeFile &lt;path&gt;] [summaryFile &lt;path&gt;]
 molcompose report &lt;path&gt; [model &lt;model-spec&gt;] [format json|csv|md]
 molcompose buriedarea [model &lt;model-spec&gt;]
-molcompose hotspots [model &lt;model-spec&gt;] [minArea 10] [top 0]
-molcompose ddg &lt;path&gt; [model &lt;model-spec&gt;] [format tabular|pythia]
-               [statistic min|max|mean] [top 15]
+molcompose hotspots [model &lt;model-spec&gt;] [metric dsasa|energy] [minArea 10] [top 0]
+molcompose ddg &lt;path&gt; [model &lt;model-spec&gt;] [format tabular|pythia|pythia-ppi]
+               [interfaceOnly true|false] [statistic min|max|mean] [top 15]
 molcompose affinity [model &lt;model-spec&gt;] [temperature 25]
 molcompose interactions [model &lt;model-spec&gt;] [types &lt;list&gt;] [off false]
                        [saltBridge 4.0] [hydrophobic 4.5]
                        [piStacking 5.5] [cationPi 6.0]
 molcompose dockq &lt;reference&gt; [model &lt;model-spec&gt;] [chainMap A:C,B:D]
-molcompose capabilities [model &lt;model-spec&gt;] [predictor &lt;name&gt;] [paeFile &lt;path&gt;]
+molcompose capabilities [model &lt;model-spec&gt;] [predictor &lt;name&gt;] [paeFile &lt;path&gt;] [summaryFile &lt;path&gt;]
 molcompose confidence [model &lt;model-spec&gt;]
-molcompose ipsae &lt;pae-file&gt; [model &lt;model-spec&gt;] [paeCutoff 10]
-molcompose export &lt;path.png|.tif&gt; [width 2400] [height 1800] [supersample 3]
+molcompose ipsae [&lt;pae-file&gt;] [model &lt;model-spec&gt;] [paeCutoff 10]
+                 [predictor &lt;name&gt;] [summaryFile &lt;path&gt;]
+molcompose export &lt;path.png|.tif|.tiff&gt; [width 2400] [height 1800] [supersample 3]
                   [transparent false] [saveSession false] [overwrite false]
                   [dpi 300] [saveRecipe false] [keyFontSize &lt;pixels&gt;]
-molcompose flexibility &lt;rmsf.xvg&gt; chains &lt;list&gt; [model &lt;model-spec&gt;]
+molcompose flexibility &lt;rmsf.csv|rmsf.tsv|rmsf.xvg&gt; [chains &lt;list&gt;] [model &lt;model-spec&gt;]
 molcompose energy &lt;decomp.dat&gt; chains &lt;file:model,...&gt;
                   [model &lt;model-spec&gt;] [top 10] [solvation gb|pb]
-molcompose color by plddt|ddg|dsasa|bfactor|mmpbsa|rmsf [model &lt;model-spec&gt;]
+molcompose color by plddt|ddg|dsasa|bfactor|mmpbsa|rmsf|hydrophobicity|secondary [model &lt;model-spec&gt;]
                     [statistic min|max|mean] [scope interface|all]
 molcompose blocks [model &lt;model-spec&gt;]
 molcompose source &lt;name&gt;
 molcompose seqcolor [&lt;path.scf&gt;] [model &lt;model-spec&gt;]
-                    [source interface|plddt|ddg|dsasa|bfactor|mmpbsa]
+                    [source interface|plddt|ddg|dsasa|bfactor|mmpbsa|rmsf]
                     [statistic min|max|mean] [load true|false]
 molcompose reset [model &lt;model-spec&gt;]
 </pre>
 
-<h2>molcompose style</h2>
+<h2 id="molcompose">molcompose</h2>
+<p>Lists the available commands and their descriptions in the ChimeraX Log.
+Use <code>usage molcompose style</code>, for example, to see a command's arguments.</p>
+
+<h2 id="style">molcompose style</h2>
 <p><code>labels &lt;n&gt;</code> overrides how many residues per side the preset
-labels, ranked by buried area; <code>labels 0</code> turns them off. Without it
-each preset keeps its own count, and those counts differ by design —
-<code>paratope-closeup</code> labels two because two is what fits a tight
-close-up with its labels fanned apart, <code>licorice-chain</code> labels three,
-and the metric carriers label none. That is the right default for each preset
-alone and the wrong one for a multi-panel plate, where two panels then disagree
-about how many residues are named without anyone having chosen it.</p>
-<p>Applies a versioned visual preset to the selected model. Presets are
-idempotent: applying the same preset twice produces the same state. The MVP
-presets are:</p>
+labels. Use <code>labels 0</code> to turn labels off. For presets that rank
+residues, <code>rankBy dsasa</code> uses buried surface area (default) and
+<code>rankBy energy</code> uses imported per-residue energy contributions.</p>
+<p>Applies a visual preset to the selected model. Examples include:</p>
 <ul>
 <li><b>clean-cartoon</b> — smooth single-color cartoon for monomers.</li>
 <li><b>complex-by-chain</b> — one stable, color-vision-conscious color per
 protein chain. Chain colors depend only on chain IDs, never on load order.</li>
 <li><b>interface-focus</b> — requires a completed
-<code>molcompose interface</code> analysis; shows interface residues as
-saturated sticks (Group A blue, Group B orange) over a subdued cartoon with a
-local semi-transparent surface, and fits the view to the interface.</li>
+<code>molcompose interface</code> analysis. It colours the two partners' interface
+ribbons in contrasting warm and cool colours and shows selected side chains as sticks.</li>
 <li><b>design-reference</b> — command-only comparison style. It aligns the
 named reference models on the target chain, displays their partner chains
 against the design, and maps the detected design epitope onto the target
@@ -82,23 +83,31 @@ surface. Example: <code>molcompose style design-reference model #1 references
 <p>Background, lighting, and silhouette settings are scene-global ChimeraX
 state; atomic representations and colors are scoped to the selected model.</p>
 
-<h2>molcompose interface</h2>
-<p>Detects interface residues between two protein chain groups. Chain groups
-are comma-separated chain IDs, for example <code>A,B</code>. The groups must
-not overlap. A residue pair is an interface contact when any heavy atom of one
-residue lies within the cutoff distance of any heavy atom of the other
-(inclusive). Hydrogens, waters, ions, and ligands are excluded. The cutoff
-defaults to 4.5 &Aring; and accepts 2.0&ndash;10.0 &Aring;.</p>
-<p>The <code>criterion</code> option selects which atoms define a contact:
-<code>heavy</code> (default) uses every non-hydrogen atom;
-<code>cbeta</code> uses one point per residue &mdash; the C&beta; atom, with
-C&alpha; as the conventional glycine fallback. A typical C&beta; cutoff is
-8.0 &Aring;.</p>
+<h2 id="lighting">molcompose lighting</h2>
+<p><code>molcompose lighting cel</code> applies four bands of light and dark
+outlines to ribbons, atoms and molecular surfaces in the current scene.
+Colours, representation and viewpoint remain under their usual controls.
+<code>molcompose lighting default</code> restores the prior light, material
+and outline settings. When a publication preset is applied under Cel, Default
+restores that preset's shading. Make any further native lighting adjustments after
+switching to Default. To restore Cel from a saved session on another computer,
+install a Cel-capable version of MolCompose (0.1.4 or later) there.</p>
+
+<h2 id="interface">molcompose interface</h2>
+<p>Detects interface residues between two disjoint groups of protein chains.
+For example, <code>molcompose interface A,B D</code> compares chains A and B
+with chain D. The default <code>criterion heavy</code> compares non-hydrogen
+atoms in amino-acid residues, with a centre-to-centre cutoff of 4.5 &Aring;.
+<code>criterion cbeta</code> uses C&beta; (C&alpha; for glycine). For either
+distance criterion, the accepted range is 2.0&ndash;10.0 &Aring;.
+<code>criterion vdw</code> uses van der Waals overlap, with an accepted range
+of &minus;2.0 to 2.0 &Aring;. Its default, <code>distance -0.4</code>,
+includes atoms whose surfaces are within 0.4 &Aring; of touching.</p>
 <p>Results (residue counts and contact-pair count) are reported in the Log and
 stored for the model, ready for <code>interface-focus</code> and
 <code>molcompose focus</code>.</p>
 
-<h2>molcompose interface all</h2>
+<h2 id="interface-all">molcompose interface all</h2>
 <p>Scans every protein chain pair of the model with the same rule and reports
 only pairs with at least one contact.</p>
 <p>It is a survey and deliberately makes none of the pairs the <em>active</em>
@@ -110,79 +119,93 @@ on purpose. Everything that measures or styles an interface —
 The pairs found are remembered, so if you forget, the refusal lists them and
 suggests the one with the most contacts.</p>
 
-<h2>molcompose hbonds</h2>
+<h2 id="hbonds">molcompose hbonds</h2>
 <p>Displays hydrogen bonds across the most recently detected interface using
 the native ChimeraX <code>hbonds</code> engine, restricted to contacts between
 Group A and Group B residues. <code>off true</code> removes them again. Run
 <code>molcompose interface</code> first.</p>
 
-<h2>molcompose contacts</h2>
+<h2 id="contacts">molcompose contacts</h2>
 <p>Displays close-contact pseudobonds across the detected interface using the
 native ChimeraX <code>contacts</code> engine (VDW-overlap based), restricted to
 Group A &harr; Group B. <code>off true</code> removes them.</p>
 
-<h2>molcompose characterise</h2>
+<h2 id="characterise">molcompose characterise</h2>
 <p>Runs the whole standard characterisation of one interface in a single call
 and returns one structured summary: interface residues and contacts, typed
 non-covalent interactions, buried surface area, predicted &Delta;G and
 K<sub>d</sub>, the residues burying the most surface, prediction-confidence
 metrics where they apply, and the publication figure.</p>
-<p>Steps that do not apply to the structure (confidence metrics on a crystal
-structure, for example) are reported as skipped with the reason rather than
-failing the call. Pass <code>style false</code> to compute without changing
-the display.</p>
-<p>This exists because an agent choosing tools one at a time tends to stop
-early and miss most of the available analysis; the same is true of a hurried
-user.</p>
+<p>The summary gives the reason for each skipped step, such as confidence
+metrics on an experimental structure. The default <code>style true</code>
+applies the interface figure preset. Use <code>style false</code> to skip that
+preset. Detected interactions can still appear as pseudobonds.</p>
 
-<h2>molcompose report</h2>
+<h2 id="report">molcompose report</h2>
 <p>Writes one file containing the complete characterization of the detected
 interface: geometry (chains, criterion, cutoff, residue counts, contact
 pairs, interface residue list), typed interactions, buried surface area,
 predicted &Delta;G/K<sub>d</sub>, prediction-confidence metrics, an
 auto-written Methods paragraph, and the full command recipe that produced the
-numbers. Analyses that have not been run yet are computed automatically;
-those that do not apply (for example confidence metrics on an experimental
-structure) are omitted rather than failing the report.</p>
+numbers. The report computes buried area, affinity and coordinate-based
+confidence where applicable. Run <code>molcompose interactions</code> or
+<code>molcompose characterise</code> before exporting to include detected
+interaction counts.</p>
 <p>The format follows the file suffix (<code>.md</code>, <code>.json</code>,
 <code>.csv</code>) unless <code>format</code> is given.</p>
 
-<h2>molcompose buriedarea</h2>
+<h2 id="buriedarea">molcompose buriedarea</h2>
 <p>Buried solvent-accessible surface area (&Aring;<sup>2</sup>) of the detected
 interface, via the native ChimeraX <code>measure buriedarea</code>.</p>
 
-<h2>molcompose hotspots</h2>
-<p>Ranks the interface residues by the surface area each one buries
-(per-residue &Delta;SASA = SASA of the residue in its isolated chain group
-minus its SASA in the complex). Residues burying less than
-<code>minArea</code> &Aring;<sup>2</sup> are omitted; <code>top</code> limits
-the list. This is the dependency-free hot-spot ranking; predicted
-&Delta;&Delta;G from external tools can be layered on top.</p>
+<h2 id="hotspots">molcompose hotspots</h2>
+<p>The default <code>metric dsasa</code> ranks interface residues by the surface
+area each one buries when its chain group binds the other group. The default
+<code>minArea 10</code> includes residues burying at least 10 &Aring;<sup>2</sup>.
+<code>metric energy</code> ranks the detected interface by imported MM/GBSA or
+MM/PBSA contributions, most favourable first. Load the decomposition with
+<code>molcompose energy</code>. For either ranking, <code>top</code> limits
+the list and <code>top 0</code> returns all qualifying residues.</p>
 
-<h2>molcompose ddg</h2>
-<p>Loads predicted mutation effects (&Delta;&Delta;G) produced by an external
-predictor and ranks residues by them. MolCompose does not run the predictors:
-they carry dependencies (PyTorch/CUDA for Pythia and Pythia-PPI), proprietary
-licences (FoldX) or large installations (Rosetta). This command consumes their
-output, exactly as the predicted-structure workflow consumes AlphaFold files.</p>
-<p>Two input formats are recognised:</p>
+<h2 id="ddg">molcompose ddg</h2>
+<p>Loads predicted mutation effects in one of the three
+<a href="#ddg-inputs">&Delta;&Delta;G input formats</a>. Use <code>statistic
+min</code> (default) to rank residues by their most stabilising substitution,
+<code>max</code> for the most destabilising substitution, or <code>mean</code>
+for the average over substitutions. By default, <code>interfaceOnly true</code>
+ranks substitutions at the detected interface when the scan contains matching
+residues. Otherwise it ranks the full scan. Use <code>interfaceOnly false</code>
+to rank the full scan explicitly. The Log shows up to 15 residues by default.
+Use <code>top 0</code> to print all ranked residues.</p>
+
+<h3 id="ddg-inputs">&Delta;&Delta;G input formats</h3>
+<p>MolCompose chooses a reader from the filename and header. Use
+<code>format</code> to select one explicitly.</p>
 <ul>
-<li><b>tabular</b> (<code>.csv</code>/<code>.tsv</code>): a header naming
-chain, position, wild-type, mutant and &Delta;&Delta;G columns under any of
-several common spellings. FoldX, Rosetta and PythiaStudio exports can be
-reshaped into this form.</li>
-<li><b>pythia</b> (<code>*_pred_mask.txt</code>): Pythia's own output.
-<b>Note:</b> Pythia positions are sequential indices over the scored structure,
-not PDB residue numbers, so the open model must correspond to the file that was
-scored.</li>
+<li><b>tabular</b> &mdash; any CSV or TSV with a header row. It needs columns
+for the <b>position</b> (<code>position</code>, <code>pos</code>,
+<code>resnum</code>, <code>residue</code>, <code>resi</code> or
+<code>res_num</code>), the <b>mutant</b> residue (<code>mut</code>,
+<code>mutant</code>, <code>to</code> or <code>alt</code>) and the <b>value</b>
+(<code>ddg</code>, <code>delta_delta_g</code>, <code>score</code>,
+<code>energy</code> or <code>prediction</code>). A <b>chain</b>
+(<code>chain</code>, <code>chain_id</code>, <code>chainid</code>) and a
+<b>wild type</b> (<code>wt</code>, <code>wild_type</code>, <code>wildtype</code>, <code>from</code>,
+<code>ref</code>) are optional but worth giving: the wild-type letters are what
+verify the file describes this structure, and without a chain the values cannot
+be placed on a complex. Rows that do not parse are skipped rather than failing
+the file.</li>
+<li><b>pythia</b> &mdash; Pythia's own mask output, recognised by
+<code>pred_mask</code> in the filename. Its positions are sequential indices,
+not residue numbers, and are mapped back through the structure.</li>
+<li><b>pythia-ppi</b> &mdash; PythiaStudio's binding-&Delta;&Delta;G export: an
+<code>.xlsx</code> workbook, or a CSV whose header is exactly
+<code>Mutation,Chain,Position,ddG</code>.</li>
 </ul>
-<p><code>statistic</code> selects the per-residue summary: <code>min</code>
-(most stabilising substitution, the default), <code>max</code> (most
-destabilising) or <code>mean</code>. Because different predictors are known to
-disagree substantially, each record keeps its source so several can be compared
-side by side.</p>
+<p>For other predictor outputs, convert the mutation and energy columns
+to the tabular layout before importing them.</p>
 
-<h2>molcompose affinity</h2>
+<h2 id="affinity">molcompose affinity</h2>
 <p>Predicts the binding free energy (&Delta;G, kcal/mol) and dissociation
 constant (K<sub>d</sub>, M) of the detected interface using the PRODIGY IC-NIS
 contacts model (Vangone &amp; Bonvin, <i>eLife</i> 2015; Xue et al.,
@@ -200,7 +223,7 @@ complexes, well within the model's own reported RMSE of 1.89 kcal/mol.
 Predictions are validated for protein&ndash;protein complexes of standard
 amino acids.</p>
 
-<h2>molcompose interactions</h2>
+<h2 id="interactions">molcompose interactions</h2>
 <p>Detects and displays typed non-covalent interactions across the most
 recently detected interface, following the conventions used by PLIP and
 Arpeggio. Requires <code>molcompose interface</code> first.</p>
@@ -216,10 +239,11 @@ Arpeggio. Requires <code>molcompose interface</code> first.</p>
 <p>Use <code>types</code> with a comma-separated subset (for example
 <code>types salt-bridge,cation-pi</code>) to restrict detection. Each type is
 drawn as its own named, differently coloured pseudobond group;
-<code>off true</code> removes them. Every threshold is a command option, so
-the exact rule set is recorded in the Log with the result.</p>
+<code>off true</code> removes them. The four distance keywords adjust the
+cutoffs for salt bridges, hydrophobic contacts, pi stacking and cation&ndash;pi
+contacts. Disulfides use a fixed 2.5 &Aring; cutoff.</p>
 
-<h2>molcompose capabilities</h2>
+<h2 id="capabilities">molcompose capabilities</h2>
 <p>Reports whether a structure is experimentally determined or predicted, and
 exactly which analyses it supports &mdash; with a reason for every metric that
 does not apply. Run this when a structure's provenance is unclear: it prevents
@@ -231,22 +255,61 @@ typed interactions and hot spots. No confidence metric applies.</li>
 <li><b>Predicted (coordinates only)</b> &mdash; the above plus pLDDT, ipLDDT
 and pDockQ.</li>
 <li><b>Predicted with a PAE matrix</b> &mdash; additionally ipSAE, pDockQ2 and
-LIS.</li>
+LIS when the matrix matches the protein residues in model order.</li>
+<li><b>Predicted with a confidence summary</b> &mdash; pTM and ipTM are
+available when the corresponding scores are present, including for samples
+with a summary and no PAE matrix.</li>
+<li><b>Unknown</b> &mdash; the model lacks experimental metadata and
+interpretable pLDDT values. Structural analyses remain available.</li>
 </ul>
-<p><code>predictor</code> (alphafold-server, alphafold-db, colabfold, boltz or
-generic) guides the search for a companion PAE file next to the structure;
-<code>paeFile</code> names one explicitly. DockQ is never listed as available
-because it needs a separate reference structure.</p>
+<h3 id="prediction-files">Prediction sources and confidence files</h3>
+<p>Use the <code>predictor</code> keyword with <code>capabilities</code>,
+<code>characterise</code> or <code>ipsae</code>. The default,
+<code>generic</code>, discovers companion files by name. To choose a source
+explicitly, use one of the following values.</p>
+<ul>
+<li>Mol-1 (<code>mol-1</code>), OpenDDE (<code>opendde</code>) and
+ESMFold2 Fast or Full (<code>esmfold2</code>) for FoldInterface exports.
+Mol-1 and OpenDDE also accept native Protenix-style JSON.</li>
+<li>AlphaFold 3 (<code>alphafold3</code>), AlphaFold Server
+(<code>alphafold-server</code>), AlphaFold DB (<code>alphafold-db</code>)
+and AlphaFold 2 Multimer (<code>af2-multimer</code>).</li>
+<li>Boltz / Boltz-2 (<code>boltz</code>), Chai-1 (<code>chai</code>),
+ColabFold (<code>colabfold</code>) and Protenix (<code>protenix</code>).</li>
+</ul>
+<p>For <code>&lt;job&gt;_sample_N.cif</code>, keep each seed in its own
+directory and use files with the same job name and sample number:</p>
+<ul>
+<li><code>&lt;job&gt;_summary_confidence_sample_N.json</code> supplies pTM,
+whole-complex ipTM and chain-pair ipTM when present.</li>
+<li><code>&lt;job&gt;_full_data_sample_N.json</code> supplies the
+<code>token_pair_pae</code> matrix in native Mol-1 and OpenDDE output.
+FoldInterface exports can supply <code>&lt;job&gt;_pae_sample_N.npz</code>
+with a <code>pae</code> array.</li>
+</ul>
+<p>For example, with an ESMFold2 export open as model #1, check which metrics
+are available, then analyse chains A and B:</p>
+<pre>molcompose capabilities model #1 predictor esmfold2
+molcompose characterise A B model #1 predictor esmfold2</pre>
+<p>A sample with a summary alone can still report the pTM and ipTM it contains.
+MolCompose checks the sample number on a manually chosen file, including its
+<code>sample_index</code> when present. Confirm the source directory when
+choosing files with no sample identifiers.
+For renamed files, <code>capabilities</code> and <code>characterise</code>
+accept <code>paeFile</code> and <code>summaryFile</code>; <code>ipsae</code>
+takes the PAE path as its first argument. DockQ requires a reference structure.</p>
 
-<h2>molcompose confidence</h2>
+<h2 id="confidence">molcompose confidence</h2>
 <p>Reports prediction-confidence metrics computable from the structure file:
 the detected pLDDT scale, mean pLDDT, and &mdash; when an interface has been
 detected &mdash; ipLDDT (mean pLDDT over interface residues) and pDockQ
 (Bryant et al., Nat Commun 2022). The canonical pDockQ protocol uses
-<code>criterion cbeta</code> with an 8.0 &Aring; cutoff. ipTM, pTM, and iPAE
-require the prediction's confidence JSON and are planned.</p>
+C&beta; contacts (C&alpha; for glycine) at an 8.0 &Aring; cutoff, independent of the
+cutoff used to detect the interface. Run <code>molcompose characterise</code> to
+include pTM and ipTM from the
+matching summary, including when the PAE matrix is unavailable.</p>
 
-<h2>molcompose dockq</h2>
+<h2 id="dockq">molcompose dockq</h2>
 <p>Scores a predicted complex against an open reference structure with DockQ
 (Basu &amp; Wallner, <i>PLoS ONE</i> 2016; DockQ v2, <i>Bioinformatics</i>
 2024) and its CAPRI components:</p>
@@ -269,25 +332,40 @@ code.</p>
 <p><b>Note:</b> unlike pLDDT, pDockQ and ipSAE, which score a prediction on its
 own, DockQ requires a trusted reference structure.</p>
 
-<h2>molcompose ipsae</h2>
-<p>Computes ipSAE interface scores (Dunbrack, bioRxiv 2025; d0res variant) for
-every chain pair from a prediction's PAE file &mdash; AF2/AF3/ColabFold JSON or
-Boltz NPZ. The PAE token count must equal the model's amino-acid residue
-count; models with ligands, nucleic acids, or modified residues are rejected
-with an explanation. Reports both asymmetric values and the pair maximum.</p>
+<h2 id="ipsae">molcompose ipsae</h2>
+<p>Computes both directional ipSAE scores and their maximum (Dunbrack,
+bioRxiv 2025, d0res variant), plus pDockQ2 and LIS for each protein chain pair.
+MolCompose looks for a matching PAE JSON or NPZ beside the structure. To
+supply a renamed file, pass its path immediately after <code>molcompose
+ipsae</code>. The matrix must contain one row and column per amino-acid residue
+in model order. A matching summary can also supply chain-pair or whole-complex
+ipTM. See <a href="#prediction-files">prediction confidence files</a> for the
+Mol-1, OpenDDE and ESMFold2 layouts.</p>
 
-<h2>molcompose focus</h2>
-<p>Fits the view to the whole model (<code>focus model</code>) or to the most
-recently detected interface (<code>focus interface</code>, the default).</p>
+<h2 id="focus">molcompose focus</h2>
+<p>Fits the view to the whole model (<code>focus target model</code>) or to the most
+recently detected interface (<code>focus interface</code>, the default).
+<code>focus faceon</code> points the camera along the line between the two
+interface centroids. <code>focus openbook</code> separates the two partners and
+turns one over to show both binding faces side by side. This changes their
+atomic coordinates. To return directly to the bound coordinates and the
+previous view, run ChimeraX <code>undo</code> immediately after Open book.</p>
 
-<h2>molcompose export</h2>
+<h2 id="focus-model">molcompose focus model</h2>
+<p><code>molcompose focus model</code> frames the whole structure when a single
+protein model is open. Older recipes can specify it with
+<code>molcompose focus model model #1</code>. The historical
+<code>molcompose focus model #1</code> frames that model's detected interface.
+Use <code>molcompose focus target model model #1</code> to specify the whole
+structure explicitly.</p>
+
+<h2 id="export">molcompose export</h2>
 <p>Exports a publication image using the native ChimeraX <code>save</code>
-command with explicit width, height, supersampling, and background
-transparency. Width and height accept 1&ndash;16384 pixels; supersample
-accepts 1&ndash;8. The output path must end in <code>.png</code>,
-<code>.tif</code> or <code>.tiff</code> &mdash; both lossless, which JPEG is
-not on a hard silhouette against a white ground. Existing files are never
-overwritten unless <code>overwrite true</code> is given.</p>
+command. Width and height accept 1&ndash;16384 pixels and supersampling
+accepts 1&ndash;8. Use <code>transparent true</code> for a transparent
+background. Choose a filename ending in <code>.png</code>, <code>.tif</code>
+or <code>.tiff</code>. Replacing an existing output requires
+<code>overwrite true</code>.</p>
 <p><code>dpi</code> is written into the saved file's own metadata, so a
 publisher reads the figure's physical size rather than asking for it again;
 it accepts 72&ndash;2400, or 0 to leave the file unstamped. It does not change
@@ -306,92 +384,58 @@ recipe that produced the figure is written beside it as a
 <code>.cxc</code> command file, so the figure can be replayed on another
 machine and after this session closes.</p>
 
-<h2>What a &Delta;&Delta;G file has to look like</h2>
-<p><code>molcompose ddg</code> does not run a predictor and does not know one
-predictor's output from another's. It reads three shapes, and picks between
-them by the file's name and header unless <code>format</code> says
-otherwise:</p>
-<ul>
-<li><b>tabular</b> &mdash; any CSV or TSV with a header row. It needs columns
-for the <b>position</b> (<code>position</code>, <code>pos</code>,
-<code>resnum</code>, <code>residue</code>, <code>resi</code> or
-<code>res_num</code>), the <b>mutant</b> residue (<code>mut</code>,
-<code>mutant</code>, <code>to</code> or <code>alt</code>) and the <b>value</b>
-(<code>ddg</code>, <code>delta_delta_g</code>, <code>score</code>,
-<code>energy</code> or <code>prediction</code>). A <b>chain</b>
-(<code>chain</code>, <code>chain_id</code>, <code>chainid</code>) and a
-<b>wild type</b> (<code>wt</code>, <code>wild_type</code>, <code>from</code>,
-<code>ref</code>) are optional but worth giving: the wild-type letters are what
-verify the file describes this structure, and without a chain the values cannot
-be placed on a complex. Rows that do not parse are skipped rather than failing
-the file.</li>
-<li><b>pythia</b> &mdash; Pythia's own mask output, recognised by
-<code>pred_mask</code> in the filename. Its positions are sequential indices,
-not residue numbers, and are mapped back through the structure.</li>
-<li><b>pythia-ppi</b> &mdash; PythiaStudio's binding-&Delta;&Delta;G export: an
-<code>.xlsx</code> workbook, or a CSV whose header is exactly
-<code>Mutation,Chain,Position,ddG</code>.</li>
-</ul>
-<p><b>Other predictors need a conversion first.</b> FoldX, Rosetta and most web
-servers write their own layouts &mdash; FoldX's <code>.fxout</code> files, for
-instance, carry the mutation in a separate list and the energy under
-<code>total energy</code>, which none of the readers above accept. Reshaping
-such output into the tabular form is a few lines of a script and is deliberately
-left outside this tool: MolCompose reads predictions, it does not pretend to
-know every predictor. The button says <i>Load &Delta;&Delta;G</i> because the
-quantity is what matters to the figure; the format is this section's business.
-</p>
-
-<h2>molcompose flexibility</h2>
-<p>Loads per-residue RMS fluctuation written by <code>gmx rmsf -res</code> — the
-one thing every other metric here is blind to, since all of them describe a
-single conformation and this describes how much that conformation moves.
-Values are converted from nm to &Aring; on the way in.</p>
-<p><code>chains</code> names one chain per block of the file, in the order the
-selection was written, as in <code>chains A,D</code>. It is required because
-<code>gmx rmsf -res</code> <em>restarts its numbering at each chain</em>: a
-two-chain file reads 1&ndash;110 then 1&ndash;89, not 1&ndash;199, and nothing
-in it says which chain is which. Read as one running index, the second chain's
-fluctuations land on the first chain's opening residues. Each block's length is
-checked against its chain, and a file that does not line up is refused rather
-than trimmed.</p>
+<h2 id="flexibility">molcompose flexibility</h2>
+<p>To use an existing OpenMM run, open the simulation structure and import
+the per-residue RMSF calculated from its trajectory. Supply a CSV or TSV table
+with one row per residue and columns <code>chain</code>, <code>residue_number</code>
+and <code>rmsf_A</code> (&Aring;) or <code>rmsf_nm</code> (nm). Include an
+<code>insertion_code</code> column when needed. Residue numbers refer to the
+open simulation structure. A table may cover part of a chain, and
+<code>chains</code> can select a subset of its chains. For example, a CSV row
+<code>A,42,0.18</code> under the header <code>chain,residue_number,rmsf_nm</code>
+assigns 1.8 &Aring; to residue 42 of chain A.</p>
+<pre>molcompose flexibility rmsf.csv model #1
+molcompose color by rmsf model #1 scope all</pre>
+<p>For GROMACS XVG files from <code>gmx rmsf -res</code>, <code>chains</code> is required.
+Name one chain per block in file order, for example <code>chains A,D</code>.
+Each block must match its chain's length. MolCompose converts nm to &Aring;
+on import.</p>
 <p>Fluctuation is not a contribution. A residue that moves a great deal may be
 a flexible loop nowhere near the interface, and one that barely moves may
 simply be buried in the core, so <code>color by rmsf</code> uses a sequential
-ramp — more is more — rather than the diverging one the energies get.</p>
+ramp. Its darkest colour starts at the 98th percentile of the residues being
+coloured. Larger values share that colour.</p>
 
-<h2>molcompose energy</h2>
-<p>Loads the per-residue MM/PBSA decomposition <code>gmx_MMPBSA</code> writes
-(<code>FINAL_DECOMP_MMPBSA.dat</code>) and attaches it to a structure, giving a
-third answer to which residue matters: buried area is geometry, predicted
-&Delta;&Delta;G is what removing a residue costs, and this is what keeping it
-earns. Only the file's <code>DELTAS</code> section is read — the complex,
-receptor and ligand sections are absolute energies of one state, an order of
-magnitude larger and a different quantity.</p>
-<p><code>chains</code> maps the file's chain letters onto the model's, as in
-<code>chains A:A,B:D</code>, and is required rather than inferred. GROMACS
-relabels chains when a system is built, so a decomposition of PDB 1BRS arrives
-with chains A and B where the structure has A and D. The file's residue names
-are then checked against the structure, and a map the structure contradicts is
-refused: attaching one partner's energies to the other is the same class of
-error as scoring DockQ against a differently numbered reference.</p>
-<p><code>solvation</code> is <code>gb</code> or <code>pb</code>, and is
-required only when the run computed both. <code>gmx_MMPBSA</code> then writes
-the whole decomposition twice, once under each heading, and the two disagree
-by several kcal/mol — on the packaged 1BRS run the overall figure is
-&minus;80.75 under Generalized Born and &minus;72.93 under Poisson Boltzmann.
-A file carrying both is not one result to be averaged, so the command names
-the choice rather than making it. The three packaged examples all carry both.</p>
-<p>The values keep the file's sign — negative where a residue contributes
-favourably — which is the opposite of the &Delta;&Delta;G convention. See
-<code>color by mmpbsa</code> for what that means for the colour scale. The
-absolute binding energy is <em>not</em> read: MM/PBSA totals are not comparable
-with the predicted &Delta;G this tool reports, so only the per-residue
-decomposition is loaded.</p>
+<h2 id="energy">molcompose energy</h2>
+<p>Loads per-residue MM/GBSA or MM/PBSA binding-energy contributions from
+the <code>DELTAS</code> section of a <code>gmx_MMPBSA</code> decomposition
+file such as <code>FINAL_DECOMP_MMPBSA.dat</code>.</p>
+<p>The required <code>chains</code> keyword maps file chain IDs to
+structure chain IDs. For example, <code>chains A:A,B:D</code> assigns data
+from file chain B to structure chain D. Use the structure from the simulation
+so residue numbers and names match.</p>
+<p>If the file contains results from both solvation models, choose
+<code>solvation gb</code> (Generalized Born) or <code>solvation pb</code>
+(Poisson&ndash;Boltzmann). The Log lists the ten most favourable contributions
+by default. Use <code>top 0</code> to list every residue.</p>
+<p>Negative contributions favour binding. The command stores the per-residue
+values for ranking and colouring. If <code>FINAL_RESULTS_MMPBSA.dat</code>
+is present alongside the decomposition, the Log also shows its overall
+binding-energy estimates. The panel's predicted &Delta;G comes from
+<code>molcompose affinity</code>.</p>
 
-<h2>molcompose color by</h2>
+<h2 id="color-by">molcompose color by</h2>
+<p><code>hydrophobicity</code> colours protein residues on the fixed
+Kyte&ndash;Doolittle scale from teal (&minus;4.5, hydrophilic) through near-white
+(0) to brown (+4.5, hydrophobic). Residues without a tabulated value appear
+grey. <code>secondary</code> uses the current ChimeraX secondary structure
+assignment. Its three colours mark helix (rose), &beta;-strand (gold) and
+coil (pale blue). ChimeraX uses DSSP when assignments are missing.</p>
+<p>Both schemes cover protein atoms, cartoons and molecular surfaces across
+the model by default. Add <code>scope interface</code> to colour only a
+previously detected interface.</p>
 <p>Paints residues by a per-residue value instead of by chain:
-<code>plddt</code> and <code>bfactor</code> are read from the structure,
+<code>plddt</code> and <code>bfactor</code> are read from the structure and colour the entire model,
 <code>ddg</code> from a loaded mutation scan, and <code>dsasa</code> is the
 buried area each residue contributes. A colour key is drawn from the same scale
 the residues were painted with, because a key assembled separately is a promise
@@ -405,26 +449,18 @@ panel and &ldquo;unfavourable&rdquo; on the next. The numbers are not flipped:
 the key shows the file's own values, signs included.</p>
 <p><code>statistic</code> chooses how a residue's several values become one —
 <code>max</code> by default, which is the disruptive substitution for a
-&Delta;&Delta;G scan. <code>scope</code> defaults to <code>interface</code>,
-which is what these metrics are about; <code>scope all</code> paints the whole
+&Delta;&Delta;G scan. Imported per-residue measurements default to
+<code>scope interface</code>. <code>scope all</code> paints the whole
 structure, and is refused for <code>dsasa</code>, which is only defined by what
 two chains bury between them.</p>
 
-<h2>molcompose hotspots</h2>
-<p><code>metric dsasa</code>, the default, ranks interface residues by buried
-surface area. <code>metric energy</code> ranks them by MM/PBSA contribution to
-binding, most favourable first, and needs <code>molcompose energy</code>
-loaded. They are different questions and can disagree — on barnase&ndash;barstar
-Asp35 buries the second-most surface of any residue and does not reach the top
-ten by energy — so the log says which one it answered.</p>
-
-<h2>molcompose blocks</h2>
-<p>Lists the four named parts a characterised complex is divided into — the
-group A and group B chains, and the interface residues on each side. Each is a
+<h2 id="blocks">molcompose blocks</h2>
+<p>Lists the nonempty selections created by <code>molcompose interface</code>
+for the group A and group B chains and the interface residues on each side. Each is a
 real ChimeraX name, so it can be selected, recoloured, and referred to in any
 native command.</p>
 
-<h2>molcompose source</h2>
+<h2 id="source">molcompose source</h2>
 <p>Declares who issues the <em>next</em> recorded command, for the recipe's
 source attribution. It exists because ChimeraX's remote control cannot tell an
 agent from a script from the user's own <code>curl</code>: a caller that knows
@@ -432,29 +468,31 @@ who it is has to say so. One-shot on purpose — it applies to the next recorded
 command and then reverts, so a bridge cannot leave a flag set that attributes
 the user's later typing to an agent.</p>
 
-<h2>molcompose seqcolor</h2>
+<h2 id="seqcolor">molcompose seqcolor</h2>
 <p>Writes the per-residue colouring as an <b>SCF</b> (Sequence Coloring Format)
 file and, unless <code>load false</code> is given, opens the chain's sequence
 and loads it — so the quantity that colours the structure can be read along the
 sequence, where the extent of an interface or a low-confidence stretch is a
 shape rather than a scatter of highlighted residues.</p>
-<p><code>source</code> selects what is drawn: <code>interface</code> (the
-detected interface, in the interface preset's own two colours),
-<code>plddt</code> (the four AlphaFold confidence bands), <code>ddg</code>,
-<code>dsasa</code> or <code>bfactor</code> (the same diverging and sequential
-ramps the structure gets). The colours come from the same functions that paint
-the structure, so the two views cannot disagree.</p>
+<p><code>interface</code> and <code>dsasa</code> colour the detected interface by
+partner or buried area. <code>plddt</code> uses the four confidence bands on
+predicted models. On experimental structures, <code>bfactor</code> uses the
+ribbon's blue–white–red palette across the observed atomic B-factor range.
+Both modes use the residue's mean atomic value for its ribbon colour.
+<code>ddg</code>, <code>mmpbsa</code> and <code>rmsf</code> colour residues
+covered by the selected model's loaded ΔΔG predictions, MM/GBSA or MM/PBSA
+binding-energy decomposition, or RMSF in Å.</p>
 <p>One file is written per chain — SCF positions are alignment columns of a
 single sequence — and a multi-chain export appends the chain id to the
-filename. Those positions are <em>not</em> residue numbers: they count from the
-start of the chain's sequence, including any residues the structure does not
-resolve. Omit the path and the file is written beside the structure, or in the
+filename. SCF stores zero-based column offsets from the start of the chain's
+sequence, including any residues the structure does not resolve. Omit the path
+and the file is written beside the structure, or in the
 temporary directory when the structure has no file of its own.</p>
 <p>Regions in the Sequence Viewer are named after what they show
 ("interface, group A", "pLDDT 70-90"), so the region browser lists bands rather
 than hundreds of single columns.</p>
 
-<h2>molcompose reset</h2>
+<h2 id="reset">molcompose reset</h2>
 <p>Restores the documented MolCompose neutral baseline (cartoon-only, neutral
 color). It does not attempt to reconstruct arbitrary prior appearance state;
 preserve complex prior state with a native ChimeraX session.</p>
@@ -467,6 +505,6 @@ reports the available model IDs and asks for an explicit choice.</p>
 <h2>Errors</h2>
 <p>Invalid input (unknown preset, overlapping or unknown chains, cutoff out of
 range, invalid dimensions, existing output file) produces a readable error
-message instead of a Python traceback, and never modifies molecular data.</p>
+message in the ChimeraX Log.</p>
 </body>
 </html>

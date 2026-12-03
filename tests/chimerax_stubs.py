@@ -15,6 +15,10 @@ def install():
         pass
 
     toolshed.BundleAPI = BundleAPI
+    state = ModuleType("chimerax.core.state")
+    state.StateManager = type("StateManager", (), {})
+    triggerset = ModuleType("chimerax.core.triggerset")
+    triggerset.DEREGISTER = object()
     chimerax.core = core
     core.toolshed = toolshed
 
@@ -28,6 +32,7 @@ def install():
 
     atomic.Residue = Residue
     atomic.AtomicStructure = AtomicStructure
+    atomic.PseudobondGroup = type("PseudobondGroup", (), {})
     atomic.AtomicStructureArg = object()
     chimerax.atomic = atomic
 
@@ -73,6 +78,7 @@ def install():
         return None
 
     commands.CmdDesc = CmdDesc
+    commands.list_selectors = lambda: ()
     commands.JSONResult = JSONResult
     commands.StringArg = StringArg
     commands.FloatArg = FloatArg
@@ -130,6 +136,9 @@ def install():
     qt_core = ModuleType("Qt.QtCore")
 
     class Qt:
+        class AlignmentFlag:
+            AlignLeft = 1
+
         class ItemDataRole:
             UserRole = 32
 
@@ -212,8 +221,15 @@ def install():
 
     qt_widgets.QFrame = _QFrame
 
+    class _QFormLayout(_StubWidget):
+        class RowWrapPolicy:
+            WrapLongRows = 1
+
+    qt_widgets.QFormLayout = _QFormLayout
+
     for widget_name in (
         "QWidget",
+        "QLayout",
         "QVBoxLayout",
         "QHBoxLayout",
         "QGroupBox",
@@ -254,6 +270,8 @@ def install():
             "chimerax": chimerax,
             "chimerax.core": core,
             "chimerax.core.toolshed": toolshed,
+            "chimerax.core.state": state,
+            "chimerax.core.triggerset": triggerset,
             "chimerax.core.commands": commands,
             "chimerax.core.errors": errors,
             "chimerax.core.tools": tools,

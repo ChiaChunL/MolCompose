@@ -16,6 +16,7 @@ structures open at once, so an unqualified `ifaceA` would silently mean
 whichever was characterised last.
 """
 
+import re
 from dataclasses import dataclass
 
 PREFIX = "mc"
@@ -23,6 +24,7 @@ PREFIX = "mc"
 # Order matters: the panel lists them this way, and it reads as a decomposition
 # — first each side entire, then the part of each side that touches the other.
 KINDS = ("groupA", "groupB", "ifaceA", "ifaceB")
+_BLOCK_NAME = re.compile(rf"{PREFIX}[0-9]+(?:_[0-9]+)*_(?:{'|'.join(KINDS)})")
 
 LABELS = {
     "groupA": "Group A chains",
@@ -59,27 +61,21 @@ def block_name(model_id: str, kind: str) -> str:
     return f"{PREFIX}{stem}_{kind}"
 
 
-def define_commands(model_id: str, specs: dict[str, str]) -> tuple[str, ...]:
-    """`name` commands defining whichever of the four have a spec.
+def is_block_name(name: str) -> bool:
+    """Whether this name belongs to a model's four MolCompose selectors."""
+    return _BLOCK_NAME.fullmatch(name) is not None
 
-    A block with no residues is skipped rather than defined empty: ChimeraX
-    would reject the empty spec, and a name that resolves to nothing is worse
-    than a name that does not exist.
-    """
+
+def define_commands(model_id: str, specs: dict[str, str], registered_names=()) -> tuple[str, ...]:
+    """Replace nonempty blocks and retire selectors that have become empty."""
     commands = []
     for kind in KINDS:
+        name = block_name(model_id, kind)
         spec = specs.get(kind)
         if spec:
-            commands.append(f"name {block_name(model_id, kind)} {spec}")
+            # A frozen name belongs to these atoms. ChimeraX removes it when
+            # their model closes, even if another structure later takes its ID.
+            commands.append(f"name frozen {name} {spec}")
+        elif name in registered_names:
+            commands.append(f"name delete {name}")
     return tuple(commands)
-
-
-def clear_commands(model_id: str) -> tuple[str, ...]:
-    """Remove this model's four names.
-
-    Issued before redefining and when the structure goes away. Without it a
-    name outlives the interface it described: re-detect at a different cutoff
-    and `mc1_ifaceA` still points at the old residue list, which is the same
-    class of staleness as a cached analysis outliving its model.
-    """
-    return tuple(f"name delete {block_name(model_id, kind)}" for kind in KINDS)

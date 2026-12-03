@@ -80,13 +80,42 @@ def test_interface_command_renders_distance_deterministically():
 
 
 def test_focus_command_targets():
-    assert focus_command("#1", "interface") == "molcompose focus interface model #1"
-    assert focus_command("#1", "model") == "molcompose focus model model #1"
+    assert focus_command("#1", "interface") == "molcompose focus target interface model #1"
+    assert focus_command("#1", "model") == "molcompose focus target model model #1"
 
 
 def test_focus_command_rejects_unknown_target():
     with pytest.raises(ValueError, match="focus target must be one of"):
         focus_command("#1", "galaxy")
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_export_confirms_existing_recipe_even_for_a_new_image(tmp_path, monkeypatch, approve):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src.ui import tool
+
+    target = tmp_path / "figure"
+    recipe = target.with_suffix(".cxc")
+    recipe.touch()
+    dialogs = Mock()
+    dialogs.getSaveFileName.return_value = (str(target), "TIFF images (*.tif *.tiff)")
+    monkeypatch.setattr(tool, "QFileDialog", dialogs)
+    prompt = Mock(StandardButton=SimpleNamespace(Yes=True))
+    prompt.question.return_value = approve
+    monkeypatch.setattr(tool, "QMessageBox", prompt)
+    panel = Mock()
+    panel._recipe_check.isChecked.return_value = True
+    panel._session_check.isChecked.return_value = False
+
+    MolComposeTool._on_export(panel)
+
+    assert str(recipe) in prompt.question.call_args.args[2]
+    if approve:
+        panel.export_to.assert_called_once_with(target.with_suffix(".tif"), overwrite=True)
+    else:
+        panel.export_to.assert_not_called()
 
 
 def test_export_command_contains_every_visible_option(tmp_path):
@@ -141,6 +170,7 @@ def test_report_command_quotes_path_and_takes_format(tmp_path):
     target = tmp_path / "r.md"
     assert report_command(target) == f'molcompose report "{target}"'
     assert report_command(target, "json") == f'molcompose report "{target}" format json'
+    assert report_command(target, model_spec="#2") == f'molcompose report "{target}" model #2'
 
 
 def test_affinity_command_variants():
@@ -162,6 +192,65 @@ def test_characterise_command_variants():
     )
     with pytest.raises(ValueError, match="criterion"):
         characterise_command("#1", ["A"], ["D"], 4.5, "magic")
+
+
+def test_prediction_selector_matches_the_discovery_layouts():
+    from src.core.prediction import PAE_PATTERNS, SAMPLE_LAYOUT_PREDICTORS
+    from src.ui.tool import PREDICTOR_LABELS
+
+    assert set(PREDICTOR_LABELS) == set(PAE_PATTERNS) | set(SAMPLE_LAYOUT_PREDICTORS)
+    for predictor in ("esmfold2", "mol-1", "opendde"):
+        assert predictor in PREDICTOR_LABELS
+        command = characterise_command(
+            "#1", ["A"], ["B"], 4.5, summary_file="/run 1/summary.json", predictor=predictor,
+        )
+        assert command.endswith(f'predictor {predictor} summaryFile "/run 1/summary.json"')
+
+
+def test_manual_summary_preview_uses_the_selected_predictor(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src.ui import tool
+
+    model = tmp_path / "example_sample_1.cif"
+    summary = tmp_path / "my summary.json"
+    summary.write_text('{"ptm": 0.8, "iptm": 0.7}')
+    panel = Mock()
+    panel._current_model.return_value = SimpleNamespace(filename=model)
+    panel._predictor_combo.currentData.return_value = "esmfold2"
+    panel._predictor_combo.currentText.return_value = "ESMFold2 (Fast / Full)"
+    panel._pae_path = ""
+    panel._summary_path = str(summary)
+    monkeypatch.setattr(tool, "QTableWidgetItem", lambda text: Mock(text=lambda: text))
+
+    MolComposeTool._on_resolve_prediction_files(panel)
+
+    cells = {(row, col): item for row, col, item in
+             (call.args for call in panel._file_table.setItem.call_args_list)}
+    assert cells[0, 0].text() == "PAE  not found"
+    assert cells[1, 0].text() == "Summary  my summary.json"
+    assert cells[1, 1].text() == "chosen by hand — esmfold2, whole complex only"
+    assert str(summary) in cells[1, 0].setToolTip.call_args.args[0]
+    assert cells[1, 0].setData.call_args.args[1] == str(summary)
+    cells[1, 1].setToolTip.assert_called_once_with(cells[1, 1].text())
+    panel._pae_label.setToolTip.assert_called_once_with(str(model))
+
+
+@pytest.mark.parametrize(("scores", "shown", "prefix"), [
+    ({"ptm": 0.8, "iptm_global": 0.65}, 0.65, "~"),
+    ({"ptm": 0.8, "iptm": 0.72, "iptm_global": 0.65}, 0.72, ""),
+])
+def test_summary_tiles_preserve_iptm_scope_without_pae(scores, shown, prefix):
+    from unittest.mock import Mock
+
+    panel = Mock()
+    MolComposeTool._show_tm_scores(panel, scores)
+    panel._set_tile_value.assert_any_call("ptm", 0.8)
+    if prefix:
+        panel._set_tile_value.assert_any_call("iptm", shown, prefix=prefix)
+    else:
+        panel._set_tile_value.assert_any_call("iptm", shown)
 
 
 def test_interactions_command_variants():
@@ -439,6 +528,9 @@ class _ProcessOutput:
 
 
 class _WidgetState:
+    def setPlainText(self, text):  # noqa: N802 - Qt API spelling
+        self.text = text
+
     def __init__(self):
         self.text = None
         self.enabled = None
@@ -496,6 +588,7 @@ def test_send_waits_for_a_started_bridge_to_become_observable(monkeypatch):
 
         def _run_quiet(self, command):
             self.commands.append(command)
+            return True
 
         def _refresh_agent_status(self):
             pass
@@ -550,6 +643,7 @@ def test_send_stops_waiting_when_the_bridge_never_becomes_ready():
 
         def _run_quiet(self, command):
             self.commands.append(command)
+            return True
 
         def _refresh_agent_status(self):
             pass
@@ -559,8 +653,8 @@ def test_send_stops_waiting_when_the_bridge_never_becomes_ready():
 
     assert stub.commands == []
     assert stub.chat == [
-        "[The agent bridge did not become ready. Use Start Agent Bridge "
-        "above, then try again.]"
+        "[The agent bridge did not become ready. Choose Start bridge under "
+        "Use your own client, then try again.]"
     ]
     assert stub._chat_send.enabled is True
     assert stub._bridge_start_polls == 0
@@ -751,7 +845,9 @@ NO_TEXT_OF_ITS_OWN = {
     "QScrollArea", "QTabWidget::pane", "QTabBar", "QWidget#content",
     "QWidget#card", "QWidget#tile", "QWidget#tileActive", "QWidget#tileMuted",
     "QHeaderView", "QComboBox::drop-down", "QPushButton#swatch",
-    "QTableCornerButton::section",
+    "QTableCornerButton::section", "QComboBox::down-arrow",
+    "QAbstractSpinBox::up-button", "QAbstractSpinBox::down-button",
+    "QAbstractSpinBox::up-arrow", "QAbstractSpinBox::down-arrow",
     # Its colour is set per chip, from the interaction type's own hue.
     "QLabel#chipClickable",
 }
@@ -775,7 +871,7 @@ def test_every_rule_that_draws_text_sets_its_own_colour():
     missing = []
     for selector, body in re.findall(r"([^{}]+)\{([^}]*)\}", stylesheet):
         selector = " ".join(selector.split())
-        if not selector or selector in NO_TEXT_OF_ITS_OWN:
+        if not selector or all(part.strip() in NO_TEXT_OF_ITS_OWN for part in selector.split(",")):
             continue
         # A state rule modifies the base rule, which already set the colour;
         # only the base selector has to declare one.
@@ -839,6 +935,134 @@ def test_flexibility_command_carries_the_ordered_chains():
     assert flexibility_command("#1", "/tmp/Complex_CA.xvg", "A,D") == (
         'molcompose flexibility "/tmp/Complex_CA.xvg" chains A,D model #1'
     )
+
+
+@pytest.mark.parametrize("extension", ["csv", "TSV"])
+def test_load_rmsf_table_uses_file_chains_without_prompting(monkeypatch, extension):
+    from unittest.mock import Mock
+
+    from src.ui import tool
+
+    path = f"/tmp/fitted run/rmsf.{extension}"
+    files = Mock()
+    files.getOpenFileName.return_value = (path, "")
+    prompts = Mock()
+    monkeypatch.setattr(tool, "QFileDialog", files)
+    monkeypatch.setattr(tool, "QInputDialog", prompts)
+    panel = Mock()
+    panel._current_model_spec.return_value = "#2"
+
+    MolComposeTool._on_load_flexibility(panel)
+
+    prompts.getText.assert_not_called()
+    panel._run_command.assert_called_once_with(f'molcompose flexibility "{path}" model #2')
+    panel._color_rmsf_button.setEnabled.assert_called_once_with(True)
+
+
+@pytest.mark.parametrize(("interface", "suffix"), [(None, " scope all"), (object(), "")])
+@pytest.mark.parametrize("metric", ["rmsf", "mmpbsa", "ddg"])
+def test_imported_metric_can_colour_model_without_a_detected_interface(interface, suffix, metric):
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._current_model_spec.return_value = "#2"
+    panel._live_interface.return_value = interface
+    panel._run_command.return_value = None
+    MolComposeTool._on_color_by(panel, metric)
+    panel._run_command.assert_called_once_with(f"molcompose color by {metric} model #2{suffix}")
+
+
+def test_md_buttons_follow_selected_models_imported_data():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src.commands import state_for
+
+    panel = Mock()
+    panel.session = SimpleNamespace()
+    state = state_for(panel.session)
+    state.energies["#1"] = [object()]
+    state.energy_method["#1"] = "MM/GBSA"
+    state.flexibility["#2"] = [object()]
+
+    for model_id, energy, rmsf in (("#1", True, False), ("#2", False, True), (None, False, False)):
+        MolComposeTool._refresh_md_controls(panel, model_id)
+        panel._import_energy_button.setEnabled.assert_called_with(model_id is not None)
+        panel._import_rmsf_button.setEnabled.assert_called_with(model_id is not None)
+        panel._color_energy_button.setEnabled.assert_called_with(energy)
+        panel._color_rmsf_button.setEnabled.assert_called_with(rmsf)
+        tip = panel._color_energy_button.setToolTip.call_args.args[0]
+        assert ("MM/GBSA" in tip) == energy
+
+
+def test_lighting_buttons_follow_the_scene_and_recover_after_a_failed_command(monkeypatch):
+    from unittest.mock import Mock
+
+    from src.adapters import lighting
+
+    panel = Mock()
+    panel._lighting_buttons = {mode: Mock() for mode in ("default", "cel")}
+    monkeypatch.setattr(lighting, "current_scene_lighting", lambda session: "default")
+    panel._refresh_lighting_buttons.side_effect = lambda: MolComposeTool._refresh_lighting_buttons(
+        panel
+    )
+    panel._run_command.return_value = None
+    MolComposeTool._on_lighting(panel, "cel")
+    panel._run_command.assert_called_once_with("molcompose lighting cel")
+    panel._lighting_buttons["default"].setChecked.assert_called_with(True)
+    panel._lighting_buttons["cel"].setChecked.assert_called_with(False)
+
+    monkeypatch.setattr(lighting, "current_scene_lighting", lambda session: "cel")
+    MolComposeTool._refresh_lighting_buttons(panel)
+    panel._lighting_buttons["default"].setChecked.assert_called_with(False)
+    panel._lighting_buttons["cel"].setChecked.assert_called_with(True)
+    panel._current_model_spec.assert_not_called()
+
+
+@pytest.mark.parametrize(("kind", "extras"), [
+    ("predicted", {"plddt"}), ("experimental", {"bfactor"}), ("unknown", set()),
+])
+def test_appearance_menu_only_offers_applicable_options(kind, extras):
+    from src.ui.tool import _appearance_groups
+
+    assert _appearance_groups(None, False) == {}
+    groups = _appearance_groups(kind, False)
+    assert {value for _, value in groups["Residue colour"]} == extras | {
+        "hydrophobicity", "secondary",
+    }
+    assert "Interface" not in groups
+    assert "Interface" in _appearance_groups(kind, True)
+    whole = {value for _, value in groups["Whole structure"]}
+    assert "clean-cartoon" in whole
+    assert ("predicted-structure" in whole) == (kind == "predicted")
+
+
+@pytest.mark.parametrize("scheme", ["hydrophobicity", "secondary"])
+def test_appearance_colour_dispatch_preserves_the_current_style(scheme):
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._preset_combo.currentData.return_value = scheme
+    panel._current_model_spec.return_value = "#2"
+    panel._run_command.return_value = {"colored_residues": 3, "no_data": 1}
+    panel._on_color_by.side_effect = lambda metric: MolComposeTool._on_color_by(panel, metric)
+    MolComposeTool._on_apply_style(panel)
+    panel._live_interface.assert_not_called()
+    panel._run_command.assert_called_once_with(f"molcompose color by {scheme} model #2")
+    status = panel._set_status.call_args.args[0]
+    assert "#2 · 3 coloured" in status
+    assert "1 without a value (grey)" in status
+
+
+def test_appearance_preset_dispatch_reaches_style_command():
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._preset_combo.currentData.return_value = "clean-cartoon"
+    panel._current_model_spec.return_value = "#2"
+    MolComposeTool._on_apply_style(panel)
+    panel._run_command.assert_called_once_with("molcompose style clean-cartoon model #2")
+    panel._on_color_by.assert_not_called()
 
 
 def test_the_help_button_opens_the_page_that_shipped():
@@ -1163,3 +1387,204 @@ def test_the_bridge_card_is_filled_in_before_anyone_touches_it():
     MolComposeTool._refresh_bridge_card(stub, 3010)
     assert "3010" in written["snippet"]
     assert "3010" in written["button"]
+
+
+@pytest.mark.parametrize("kind", ("pae", "summary"))
+def test_manual_file_choice_refreshes_both_confidence_views(kind, monkeypatch):
+    from unittest.mock import Mock
+
+    from src.ui import tool
+
+    panel = Mock()
+    dialog = Mock()
+    dialog.getOpenFileName.return_value = ("chosen.json", "")
+    monkeypatch.setattr(tool, "QFileDialog", dialog)
+    getattr(MolComposeTool, f"_on_choose_{kind}")(panel)
+    assert getattr(panel, f"_{kind}_path") == "chosen.json"
+    panel._on_resolve_prediction_files.assert_called_once()
+    panel._on_check_capabilities.assert_called_once()
+
+
+def test_capabilities_view_explains_summary_error_with_valid_pae():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._pae_path = panel._summary_path = ""
+    panel._current_model_spec.return_value = "#1"
+    panel._predictor_combo.currentData.return_value = "esmfold2"
+    panel._run_command.return_value = SimpleNamespace(
+        pae_file="job_pae_sample_1.npz", is_predicted=True, kind="predicted", detail="",
+        available=("pLDDT", "ipSAE"), unavailable={"ipTM": "invalid JSON", "pTM": "invalid JSON"},
+    )
+    MolComposeTool._on_check_capabilities(panel)
+    message = panel._capability_label.setText.call_args.args[0]
+    assert "pLDDT, ipSAE" in message
+    assert "ipTM, pTM unavailable — invalid JSON" in message
+
+
+def test_state_refresh_clears_superseded_summary_tiles(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src import commands
+    from src.ui import tool
+
+    panel = Mock()
+    panel.session = SimpleNamespace()
+    model = SimpleNamespace(id_string="1", atomspec="#1", name="sample", chains=[])
+    panel._current_model.return_value = model
+    monkeypatch.setattr(commands, "resolve_model", lambda session, model: model)
+    state = commands.state_for(panel.session)
+    state.prediction_summaries["#1"] = commands.SummaryRead(None, "invalid JSON")
+    state.metrics["#1"] = {"ipsae": 0.65}
+    tool.MolComposeTool._refresh_tiles_from_state(panel)
+    panel._set_metric.assert_any_call("iptm", "—")
+    panel._set_metric.assert_any_call("ptm", "—")
+    panel._set_tile_value.assert_any_call("ipsae", 0.65)
+
+
+def test_new_detection_replaces_results_but_unrelated_refresh_preserves_table(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from src import commands
+
+    model = SimpleNamespace(id_string="2", atomspec="#2", chains=[], name="other")
+    panel = Mock()
+    panel.session = SimpleNamespace()
+    panel._current_model.return_value = model
+    panel._last_result = object()
+    monkeypatch.setattr(commands, "resolve_model", lambda session, model: model)
+    state = commands.state_for(panel.session)
+    interface = SimpleNamespace(contacts=(), group_a=(), group_b=())
+    params = (("B",), ("A",), "cbeta", 8.0)
+    state.interfaces["#2"] = interface
+    state.interface_params["#2"] = params
+    MolComposeTool._refresh_tiles_from_state(panel)
+    panel._show_result_counts.assert_called_once_with(interface)
+    panel._restore_interface_inputs.assert_called_once_with(params)
+    for key in ("bsa", "dg", "kd", "dockq", "pae", "iptm"):
+        panel._set_metric.assert_any_call(key, "—")
+    panel._sync_interface_actions.assert_called_with(model, interface, False)
+    MolComposeTool._refresh_tiles_from_state(panel)
+    panel._show_result_counts.assert_called_once()
+    state.interfaces.clear()
+    MolComposeTool._refresh_tiles_from_state(panel)
+    panel._results_table.setRowCount.assert_called_once_with(0)
+    panel._sync_interface_actions.assert_called_with(model, None, False)
+
+
+def test_hotspot_annotation_and_selection_belong_to_selected_model():
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+
+    from src.commands import state_for
+    from src.core.ddg import MutationEffect
+
+    panel = Mock()
+    panel.session = SimpleNamespace()
+    state_for(panel.session).ddg["#1"] = (MutationEffect("A", 5, "A", "Y", 2.3),)
+    rows = [{"residue": f"ALA A:{number}", "buried_area": 21.} for number in ("5", "5B")]
+    panel._current_model_spec.return_value = "#1"
+    MolComposeTool._populate_hotspot_table(panel, rows)
+    first, inserted = panel._populate_value_table.call_args.args[1]
+    assert "ΔΔG +2.30" in first[-1]
+    assert "ΔΔG" not in inserted[-1] and inserted[1] == "/A:5B"
+    panel._current_model_spec.return_value = "#2"
+    MolComposeTool._populate_hotspot_table(panel, rows)
+    assert "ΔΔG" not in panel._populate_value_table.call_args.args[1][0][-1]
+    panel._table_mode = "residues"
+    panel._results_table.item.return_value.data.return_value = "/A:5B"
+    MolComposeTool._on_table_activated(panel, 1, 0)
+    assert panel._run_quiet.call_args_list == [call("select #2/A:5B"), call("view #2/A:5B")]
+
+
+def test_deleted_block_name_uses_the_detected_model_residues(monkeypatch):
+    from unittest.mock import Mock
+
+    from chimerax.core import commands
+
+    from src.core.blocks import Block
+
+    block = Block("ifaceA", "mc1_ifaceA", "#1/A:2,6", 2)
+    panel = Mock()
+    panel._live_blocks.return_value = (block,)
+    registered = {block.name}
+    monkeypatch.setattr(commands, "list_selectors", lambda: registered)
+    assert MolComposeTool._block_spec(panel, "ifaceA") == block.name
+    registered.clear()
+    assert MolComposeTool._block_spec(panel, "ifaceA") == block.spec
+
+
+def test_quiet_selection_error_stays_inline_and_stops_dependent_actions(monkeypatch):
+    from functools import partial
+    from unittest.mock import Mock
+
+    from chimerax.core import commands
+    from chimerax.core.errors import UserError
+
+    panel = Mock()
+    panel._run_quiet = partial(MolComposeTool._run_quiet, panel)
+    panel._block_spec.return_value = "#1/A:12"
+    panel._table_mode = "residues"
+    panel._results_table.item.return_value.data.return_value = "#1/A:12"
+    run = Mock(side_effect=UserError("Invalid selection"))
+    monkeypatch.setattr(commands, "run", run)
+    for select in (lambda: MolComposeTool._on_select_block(panel, "ifaceA"),
+                   lambda: MolComposeTool._on_table_activated(panel, 0, 0)):
+        select()
+        run.assert_called_once_with(panel.session, "select #1/A:12", log=False)
+        panel._set_status.assert_called_once_with("Invalid selection", error=True)
+        run.reset_mock()
+        panel._set_status.reset_mock()
+
+
+def test_detect_only_runs_detection_without_secondary_analyses():
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._criterion_combo.currentData.return_value = "heavy"
+    panel._distance.value.return_value = 4.5
+    assert MolComposeTool._detect(panel, "#1", ["A"], ["B"])
+    panel._run_command.assert_called_once_with(
+        interface_command("#1", ["A"], ["B"], 4.5, "heavy")
+    )
+
+
+def test_opening_scanned_pair_detects_then_opens_the_figure():
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel._table_mode = "pairs"
+    panel._current_model_spec.return_value = "#2"
+    panel._results_table.item.return_value.data.return_value = ("A", "D")
+    for detected in (False, True):
+        panel._detect.return_value = detected
+        MolComposeTool._on_table_activated(panel, 1, 0)
+        panel._detect.assert_called_with("#2", ["A"], ["D"])
+        assert panel._on_show_interface.call_count == int(detected)
+
+
+@pytest.mark.parametrize(("fill", "text"), [
+    ("#FFE680", "black"), ("#000080", "white"), ("#00CC00", "black")
+])
+def test_figure_group_color_keeps_its_label_legible(fill, text):
+    assert MolComposeTool._swatch_text_color(fill) == text
+
+
+def test_interface_and_block_color_choices_belong_to_the_current_structure():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    panel = Mock()
+    panel.session = SimpleNamespace()
+    first = SimpleNamespace(id_string="1", atomspec="#1", chains=[], name="first")
+    second = SimpleNamespace(id_string="2", atomspec="#2", chains=[], name="second")
+    panel._current_model.return_value = first
+    picks = {"figure_a": "#FFEE44", "ifaceA": "#5500AA"}
+    MolComposeTool._interface_colors(panel).update(picks)
+    panel._current_model.return_value = second
+    assert MolComposeTool._interface_colors(panel) == {}
+    panel._current_model.return_value = first
+    assert MolComposeTool._interface_colors(panel) == picks

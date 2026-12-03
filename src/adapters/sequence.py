@@ -42,3 +42,20 @@ def model_columns(model) -> dict[str, dict[tuple[str, int, str], int]]:
     column 1 is its own first residue, not a continuation of chain A.
     """
     return {chain.chain_id: chain_columns(chain) for chain in model.chains}
+
+
+def ribbon_bfactor_colours(session, model, palette):
+    """Map the native `color bfactor` ribbon palette onto protein sequence columns."""
+    from chimerax.atomic import Residue
+    from chimerax.core.commands import ColormapArg
+
+    cmap, _, _ = ColormapArg.parse(palette, session)
+    for chain in model.chains:
+        # ChimeraX computes each ribbon's colour from the mean over all its atoms.
+        positions = [(column, residue.atoms.bfactors.mean())
+                     for column, residue in enumerate(chain.residues, start=1)
+                     if residue is not None and residue.polymer_type == Residue.PT_AMINO]
+        if positions:
+            colours = cmap.interpolated_rgba8([value for _, value in positions])
+            for (column, value), rgba in zip(positions, colours, strict=True):
+                yield chain.chain_id, column, value, "#" + bytes(rgba[:3]).hex()

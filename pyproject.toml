@@ -4,7 +4,7 @@ build-backend = "chimerax.bundle_builder.cx_pep517"
 
 [project]
 name = "ChimeraX-MolCompose"
-version = "0.1.3"
+version = "0.1.4"
 description = "Interface analysis and publication-ready figures for solved and predicted complexes, from a panel, the command line, or an LLM agent"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -32,6 +32,7 @@ test = [
 
 [tool.chimerax]
 pure = true
+custom-init = true
 min-session-version = 1
 max-session-version = 1
 module-name-override = "molcompose"
@@ -61,6 +62,10 @@ description = "List the MolCompose commands"
 category = "Depiction"
 description = "Apply a versioned MolCompose visual preset"
 
+[tool.chimerax.command."molcompose lighting"]
+category = "Depiction"
+description = "Apply Cel lighting or restore the previous scene lighting"
+
 [tool.chimerax.command."molcompose interface"]
 category = "Structure Analysis"
 description = "Detect an interface between two protein chain groups"
@@ -71,31 +76,35 @@ description = "Detect every contacting protein chain pair"
 
 [tool.chimerax.command."molcompose focus"]
 category = "Depiction"
-description = "Frame the view: model, interface, face-on, or open-book"
+description = "Frame the model or interface, including face-on and open-book views"
+
+[tool.chimerax.command."molcompose focus model"]
+category = "Depiction"
+description = "Frame the whole model and support older focus recipes"
 
 [tool.chimerax.command."molcompose export"]
 category = "Depiction"
-description = "Export a publication PNG and optional ChimeraX session"
+description = "Export a publication image, with print resolution, and optionally the session and command recipe"
 
 [tool.chimerax.command."molcompose flexibility"]
 category = "Structure Analysis"
-description = "Load per-residue RMS fluctuation from a trajectory"
+description = "Import precomputed per-residue RMSF from a table or XVG file"
 
 [tool.chimerax.command."molcompose energy"]
 category = "Structure Analysis"
-description = "Load a per-residue MM/PBSA decomposition"
+description = "Import per-residue MM/GBSA or MM/PBSA binding energies"
 
 [tool.chimerax.command."molcompose ddg"]
 category = "Structure Analysis"
-description = "Load predicted mutation effects from a predictor"
+description = "Load predicted mutation effects (ΔΔG) from a predictor"
 
 [tool.chimerax.command."molcompose hotspots"]
 category = "Structure Analysis"
-description = "Rank interface residues by buried surface area"
+description = "Rank interface residues by buried area or imported binding energy"
 
 [tool.chimerax.command."molcompose blocks"]
 category = "Structure Analysis"
-description = "List the four named parts of a characterised complex"
+description = "List the named selections created by interface detection"
 
 [tool.chimerax.command."molcompose dockq"]
 category = "Structure Analysis"
@@ -151,7 +160,7 @@ description = "Export the per-residue colouring as SCF for the Sequence Viewer"
 
 [tool.chimerax.command."molcompose source"]
 category = "Structure Analysis"
-description = "Declare who issues the next command, for source attribution"
+description = "Set the source label for the next recorded command"
 
 [tool.chimerax.package-data]
 "src/docs" = ["**/*.html", "**/*.png"]
@@ -174,4 +183,4 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.chimerax.command."molcompose color by"]
 category = "Depiction"
-description = "Colour interface residues by a per-residue metric"
+description = "Colour residues by a per-residue metric"

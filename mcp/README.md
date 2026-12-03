@@ -24,7 +24,7 @@ Install the latest published bridge:
 python -m pip install --upgrade molcompose-mcp
 ```
 
-This README describes MCP **0.1.2** with bundle **0.1.3**.
+This README describes MCP **0.1.2** with bundle **0.1.4**.
 
 ## In the MolCompose Agent tab
 

@@ -1,11 +1,10 @@
-"""Map a per-residue metric onto a colour scale.
+"""Map per-residue metrics and structural properties to colours.
 
-Used to paint interface residues by a quantity — predicted ΔΔG, buried area —
-rather than by chain. The scale is chosen from the data, not from a documented
-range, for a specific reason: PythiaStudio documents Pythia ΔΔG as spanning
-−5 to 5, and a real export of it spans −11.7 to +36.4. Hard-coding the
-documented ends would flatten every residue beyond them into one colour, and the
-residues past the end are exactly the ones worth looking at.
+Imported and calculated metrics use the range observed in the data.
+For example, PythiaStudio documents Pythia ΔΔG as spanning −5 to 5,
+and a real export spans −11.7 to +36.4. Amino acid hydropathy uses
+the published Kyte–Doolittle range. Secondary structure uses one colour
+per assignment.
 
 Two scale shapes, because the metrics differ in kind:
 
@@ -167,6 +166,40 @@ def _mix(start: str, end: str, fraction: float) -> str:
     b = tuple(int(end[i:i + 2], 16) for i in (1, 3, 5))
     blended = (round(x + (y - x) * fraction) for x, y in zip(a, b, strict=True))
     return "#" + "".join(f"{channel:02X}" for channel in blended)
+
+
+# Kyte & Doolittle, J. Mol. Biol. 157 (1982), 105–132.
+# https://web.expasy.org/protscale/pscale/Hphob.Doolittle.html
+_KYTE_DOOLITTLE = {
+    "ALA": 1.8, "ARG": -4.5, "ASN": -3.5, "ASP": -3.5,
+    "CYS": 2.5, "GLN": -3.5, "GLU": -3.5, "GLY": -0.4,
+    "HIS": -3.2, "ILE": 4.5, "LEU": 3.8, "LYS": -3.9,
+    "MET": 1.9, "PHE": 2.8, "PRO": -1.6, "SER": -0.8,
+    "THR": -0.7, "TRP": -0.9, "TYR": -1.3, "VAL": 4.2,
+}
+
+# The fixed endpoints keep each residue type the same colour on every model.
+HYDROPATHY_SCALE = ColorScale(
+    "diverging", -4.5, 4.5, ("#018571", "#F5F5F5", "#A6611A")
+)
+
+
+def hydropathy_value(residue_name: str) -> float | None:
+    """Kyte–Doolittle value for a standard three-letter amino acid name."""
+    return _KYTE_DOOLITTLE.get(residue_name.strip().upper())
+
+
+SECONDARY_COLORS = {"Helix": "#CC3377", "Strand": "#E3AF27", "Coil": "#88B5C8"}
+SECONDARY_KEY = tuple((color, label) for label, color in SECONDARY_COLORS.items())
+
+
+def secondary_class(*, is_helix: bool, is_strand: bool) -> str:
+    """Legend label for a protein residue's ChimeraX secondary structure."""
+    if is_helix:
+        return "Helix"
+    if is_strand:
+        return "Strand"
+    return "Coil"
 
 
 def quantile(values: Sequence[float], fraction: float) -> float:

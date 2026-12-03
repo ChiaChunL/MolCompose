@@ -111,6 +111,38 @@ def test_parse_chain_group_strips_and_deduplicates():
     assert parse_chain_group(" A , B ,A") == ("A", "B")
 
 
+@pytest.mark.parametrize(("source", "method", "value", "message"), [
+    ("plddt", "X-RAY DIFFRACTION", 80, "experimentally determined"),
+    ("bfactor", None, 80, "experimental method"),
+    ("plddt", None, 0, "uniformly zero"),
+    ("bfactor", None, 0, "experimental method"),
+])
+def test_sequence_and_structure_guard_the_same_bfactor_field(
+    tmp_path, session, model, monkeypatch, source, method, value, message
+):
+    monkeypatch.setattr(commands, "experimental_method", lambda _model: method)
+    monkeypatch.setattr(commands, "plddt_values", lambda _model: [(None, value)])
+    with pytest.raises(UserError, match=message):
+        commands.cmd_seqcolor(session, tmp_path / "bad.scf", model=model, source=source, load=False)
+    with pytest.raises(UserError, match=message):
+        commands.cmd_color_by(session, source, model=model)
+    assert not list(tmp_path.iterdir())
+
+
+def test_sequence_rmsf_keeps_insertion_codes_and_zero_based_columns(session, model, tmp_path):
+    residues = [_amino("A", 10), _amino("A", 10)]
+    residues[1].insertion_code = "B"
+    model.chains = [FakeChain("A", tuple(residues))]
+    model.residues = residues
+    state_for(session).flexibility["#1"] = {("A", 10, ""): 2.0, ("A", 10, "B"): 4.0}
+    target = tmp_path / "fluctuation.scf"
+    commands.cmd_seqcolor(session, target, model=model, source="rmsf", load=False)
+    lines = [line for line in target.read_text().splitlines() if not line.startswith("#")]
+    assert len(lines) == 2
+    assert [line.split()[:2] for line in lines] == [["0", "0"], ["1", "1"]]
+    assert lines[0].split()[4:7] != lines[1].split()[4:7]
+
+
 def test_parse_chain_group_rejects_empty_ids():
     with pytest.raises(UserError, match="empty chain"):
         parse_chain_group("A,,B")
@@ -175,6 +207,26 @@ def test_interface_rejects_unknown_criterion(session, model):
 def test_interface_all_rejects_unknown_criterion(session, model):
     with pytest.raises(UserError, match="criterion must be"):
         cmd_interface_all(session, model=model, criterion="magic")
+
+
+@pytest.mark.parametrize(("options", "cutoff"), [({}, -0.4), ({"distance": -0.7}, -0.7)])
+def test_vdw_cutoff_matches_across_survey_analysis_and_recipe(
+    session, model, monkeypatch, options, cutoff
+):
+    _stub_report_analyses(monkeypatch)
+    monkeypatch.setattr(commands, "cmd_interactions", lambda *a, **k: ())
+    monkeypatch.setattr(commands, "cmd_hotspots", lambda *a, **k: ())
+    survey = cmd_interface_all(session, model=model, criterion="vdw", **options)
+    selected = cmd_interface(session, "A", "D", model=model, criterion="vdw", **options)
+    summary = cmd_characterise(session, "A", "D", model=model, criterion="vdw",
+                               style=False, **options)
+    surveyed = next(result for a, b, result in survey if (a, b) == ("A", "D"))
+    assert surveyed.contacts == selected.contacts
+    assert surveyed.cutoff == selected.cutoff == summary["interface"]["cutoff"] == cutoff
+    state = state_for(session)
+    assert state.interface_params["#1"][3] == cutoff
+    assert len(state.recipe) == 3
+    assert all(f"distance {cutoff} criterion vdw" in entry.command for entry in state.recipe)
 
 
 def test_interface_rejects_overlapping_chain_groups_before_analysis(session, model, monkeypatch):
@@ -287,6 +339,21 @@ def test_predicted_structure_without_bfactors_is_a_user_error(session, model, mo
         cmd_style(session, "predicted-structure", model=model)
 
 
+@pytest.mark.parametrize(("value", "scale"), [(0.85, "0-1"), (85.0, "0-100")])
+def test_colour_by_plddt_replaces_previous_key(session, model, monkeypatch, value, scale):
+    from src.core.confidence import key_stops
+    from src.core.presets import ColorKey
+
+    key = Key("#1", "A", 1, "", "ALA", "#1/A:1")
+    monkeypatch.setattr(commands, "plddt_values", lambda m: ((key, value),))
+    executed = []
+    monkeypatch.setattr(commands, "_run", lambda session, command: executed.append(command))
+
+    commands.cmd_color_by(session, "plddt", model=model)
+
+    assert executed[1:] == list(ColorKey().commands(stops=key_stops(scale), treatment="blended"))
+
+
 def test_interface_focus_requires_saved_result(session, model):
     with pytest.raises(UserError, match="Detect an interface first"):
         cmd_style(session, "interface-focus", model=model)
@@ -334,6 +401,61 @@ def test_focus_model_target(session, model, monkeypatch):
 
     assert executed == [f"view #1 pad {VIEW_PAD}"]
     assert VIEW_PAD < 0.15
+
+
+def test_faceon_camera_looks_along_interface_in_model_coordinates(
+    session, model, monkeypatch, canned_result
+):
+    import numpy as np
+
+    state_for(session).interfaces["#1"] = canned_result
+    monkeypatch.setattr(commands, "_interface_coords",
+                        lambda m, side: [(0, 0, 0)] if side == canned_result.group_a
+                        else [(1, 2, 3)])
+    monkeypatch.setattr(commands, "_run", lambda *_: None)
+    camera, _ = cmd_focus(session, "faceon", model=model)
+    matrix = np.fromstring(camera.split()[3], sep=",").reshape(3, 4)
+    np.testing.assert_allclose(matrix[:, 2], np.array([1, 2, 3]) / np.sqrt(14), atol=1e-5)
+    assert camera.endswith("coordinateSystem #1")
+
+
+def test_openbook_moves_all_partner_atoms_in_the_camera_plane(
+    session, model, monkeypatch, canned_result
+):
+    import sys
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    state = state_for(session)
+    state.interfaces["#1"] = canned_result
+    # B has no contacts, but is part of the A,B partner.
+    state.interface_params["#1"] = (("A", "B"), ("D",), "heavy", 4.5)
+    monkeypatch.setattr(commands, "_interface_coords",
+                        lambda m, side: [(0, 0, 0)] if side == canned_result.group_a
+                        else [(0, 0, 1)])
+    atoms = MagicMock()
+    atoms.residues.chain_ids = np.array(["A", "B", "D", "X"])
+    atoms.coords = np.array([[0, 1, 0], [0, 9, 0], [0, -3, 1], [0, 100, 0]])
+    model.atoms = atoms
+    model.num_coordsets = 1
+    session.undo = MagicMock()
+    monkeypatch.setitem(sys.modules, "chimerax.core.undo", MagicMock())
+    monkeypatch.setitem(sys.modules, "chimerax.std_commands.view", MagicMock())
+    monkeypatch.setattr(commands, "_run", lambda *_: None)
+
+    turn, move_a, move_b, camera, _ = cmd_focus(session, "openbook", model=model)
+    assert " atoms #1/A|#1/B " in turn and " atoms #1/A|#1/B " in move_a
+    assert " atoms #1/D " in move_b
+    np.testing.assert_array_equal(atoms.filter.call_args.args[0], [True, True, True, False])
+    matrix = np.fromstring(camera.split()[3], sep=",").reshape(3, 4)
+    lateral = np.fromstring(move_a.split()[1], sep=",")
+    np.testing.assert_allclose(matrix[:, 0], lateral)
+    np.testing.assert_allclose(matrix[:, 2], [0, 0, -1])
+    x = atoms.coords @ lateral
+    gap = (x[2] + float(move_b.split()[2])) - (x[:2].max() + float(move_a.split()[2]))
+    assert gap >= 4
+    session.undo.aggregate.assert_called_once_with("MolCompose open book")
 
 
 def test_focus_rejects_unknown_target(session, model):
@@ -386,11 +508,21 @@ def test_hbonds_runs_restricted_native_command(session, model, monkeypatch, cann
     assert "restrict" in executed[0]
 
 
+def _overlay_group(name, atomspec):
+    from chimerax.atomic import PseudobondGroup
+
+    group = PseudobondGroup()
+    group.name = name
+    group.atomspec = atomspec
+    return group
+
+
 def test_hbonds_off_clears_without_interface(session, model, monkeypatch):
     executed = []
     monkeypatch.setattr(commands, "_run", lambda s, c: executed.append(c))
+    model.child_models = lambda: [_overlay_group("mc-hbonds", "#1.7")]
     cmd_hbonds(session, model=model, off=True)
-    assert executed == ["~hbonds"]
+    assert executed == ["close #1.7"]
 
 
 def test_capabilities_report_experimental_structures(session, model, monkeypatch):
@@ -413,10 +545,17 @@ def test_capabilities_unlock_pae_metrics_when_a_matrix_is_found(
     # Square, and as wide as the fixture's three amino-acid residues.
     pae = tmp_path / "pae.json"
     pae.write_text(json.dumps({"pae": [[0.0] * 3 for _ in range(3)]}))
-    caps = cmd_capabilities(session, model=model, paeFile=str(pae))
+    summary = tmp_path / "confidence summary.json"
+    summary.write_text('{"ptm": 0.79}')
+    caps = cmd_capabilities(session, model=model, predictor="esmfold2",
+                            paeFile=str(pae), summaryFile=str(summary))
     assert caps.is_predicted
     assert "ipSAE" in caps.available and "pDockQ2" in caps.available
     assert any("PAE matrix found" in line for line in session.logger.infos)
+    assert commands.recipe_commands(session)[-1] == (
+        f'molcompose capabilities model #1 predictor esmfold2 paeFile "{pae}" '
+        f'summaryFile "{summary}"'
+    )
 
 
 def test_capabilities_withhold_pae_metrics_when_the_matrix_counts_ligand_tokens(
@@ -452,6 +591,23 @@ def test_capabilities_withhold_pae_metrics_when_the_file_is_not_a_matrix(
     assert not {"ipSAE", "pDockQ2", "LIS"} & set(caps.available)
     assert "cannot be read as a PAE matrix" in caps.unavailable["ipSAE"]
     assert summary.name in caps.unavailable["ipSAE"]
+
+
+def test_invalid_sample_matrix_keeps_independent_summary_available(
+    session, model, monkeypatch, tmp_path,
+):
+    key = Key("#1", "A", 1, "", "ALA", "#1/A:1")
+    monkeypatch.setattr(commands, "plddt_values", lambda m: ((key, 90.0),))
+    monkeypatch.setattr(commands, "cbeta_and_plddt", lambda m: ([(0, 0, 0)] * 3, [90] * 3))
+    model.filename = str(tmp_path / "job_sample_1.cif")
+    (tmp_path / "job_pae_sample_1.npz").write_bytes(b"PK\x03\x04truncated")
+    (tmp_path / "job_summary_confidence_sample_1.json").write_text('{"ptm": 0.79}')
+    caps = cmd_capabilities(session, model=model, predictor="esmfold2")
+    assert {"ipSAE", "pDockQ2", "LIS"}.isdisjoint(caps.available)
+    assert "job_pae_sample_1.npz" in caps.unavailable["ipSAE"]
+    assert "pTM" in caps.available
+    with pytest.raises(UserError, match="job_pae_sample_1.npz"):
+        cmd_ipsae(session, model=model, predictor="esmfold2")
 
 
 def test_capabilities_explain_a_missing_pae_matrix(session, model, monkeypatch):
@@ -804,31 +960,20 @@ def test_interactions_off_closes_the_groups_rather_than_each_bond(
     executed = []
     monkeypatch.setattr(commands, "_run", lambda s, c: executed.append(c))
     monkeypatch.setattr(
-        commands, "_interaction_group_commands", lambda s, r: ("close #1.1",)
+        commands, "_close_overlay_commands", lambda m, kinds: ("close #1.1",)
     )
     cmd_interactions(session, model=model, off=True)
     assert executed == ["close #1.1"]
     assert "#1" not in state_for(session).interactions
 
 
-def test_only_molcompose_pseudobond_groups_are_closed(session, monkeypatch):
-    """ChimeraX's own hydrogen bonds and contacts are separate groups."""
-    from types import SimpleNamespace
-
-    groups = [
-        SimpleNamespace(name="mc-hydrophobic", atomspec="#1.1", id_string="1.1"),
-        SimpleNamespace(name="hydrogen bonds", atomspec="#1.2", id_string="1.2"),
-        SimpleNamespace(name="contacts", atomspec="#1.3", id_string="1.3"),
-        SimpleNamespace(name="mc-salt-bridge", atomspec="#1.4", id_string="1.4"),
-    ]
-    import sys
-
-    stub = SimpleNamespace(all_pseudobond_groups=lambda _s: groups)
-    monkeypatch.setitem(sys.modules, "chimerax.atomic", stub)
-    assert commands._interaction_group_commands(session, None) == (
-        "close #1.1",
-        "close #1.4",
-    )
+def test_typed_interaction_hide_only_closes_owned_model_groups(model):
+    groups = [_overlay_group(name, f"#1.{i}") for i, name in enumerate(
+        ("mc-hydrophobic", "hydrogen bonds", "mc-contacts", "mc-salt-bridge"), start=1
+    )]
+    model.child_models = lambda: [*groups, SimpleNamespace(name="mc-hydrophobic", atomspec="#1.8")]
+    closed = commands._close_overlay_commands(model, commands.KINDS)
+    assert set(closed) == {"close #1.1", "close #1.4"}
 
 
 def test_interactions_reject_unknown_type(session, model, monkeypatch, canned_result):
@@ -889,8 +1034,9 @@ def test_contacts_runs_restricted_native_command(session, model, monkeypatch, ca
 def test_contacts_off_clears_without_interface(session, model, monkeypatch):
     executed = []
     monkeypatch.setattr(commands, "_run", lambda s, c: executed.append(c))
+    model.child_models = lambda: [_overlay_group("mc-contacts", "#1.7")]
     cmd_contacts(session, model=model, off=True)
-    assert executed == ["~contacts"]
+    assert executed == ["close #1.7"]
 
 
 def test_reset_runs_baseline_commands(session, model, monkeypatch):
@@ -914,6 +1060,7 @@ ALL_COMMANDS = (
     "molcompose interface",
     "molcompose interface all",
     "molcompose focus",
+    "molcompose focus model",
     "molcompose export",
     "molcompose capabilities",
     "molcompose confidence",
@@ -1388,12 +1535,16 @@ def test_a_reused_model_id_takes_the_stored_numbers_with_it(session, model, monk
     ref = commands.model_ref(first)
     commands.remember_metric(session, ref, "bsa", 812.4)
     state_for(session).surveys["#1"] = (("A", "B", 12),)
+    state_for(session).energies["#1"] = (object(),)
+    state_for(session).energy_method["#1"] = "MM/GBSA"
     commands.resolve_model(session, first)          # first owner registered
     assert state_for(session).owners.get("#1") is not None
 
     commands.resolve_model(session, Structure("second"))   # #1 means another one
     assert state_for(session).metrics.get("#1") is None
     assert state_for(session).surveys.get("#1") is None
+    assert "#1" not in state_for(session).energies
+    assert "#1" not in state_for(session).energy_method
 
 
 def test_metric_colouring_reaches_surfaces():
@@ -1543,7 +1694,8 @@ def test_hotspots_by_energy_ranks_and_says_what_it_ranked_by(
     state.interface_params["#1"] = (("A",), ("D",), "heavy", 4.5)
     rows = commands.cmd_hotspots(session, model=model, metric="energy")
     assert [row[0][:2] for row in rows] == [("D", 1), ("A", 1)]
-    assert any("by MM/PBSA contribution" in line for line in session.logger.infos)
+    assert state.energy_method["#1"] == "per-residue energy"
+    assert any("by per-residue energy contribution" in line for line in session.logger.infos)
     assert any("metric energy" in entry.command
                for entry in state_for(session).recipe)
 
@@ -1781,3 +1933,293 @@ def test_rmsf_matches_a_structure_by_block_lengths(session, monkeypatch, tmp_pat
     assert found is right
     # Nothing to move to when the structure in hand already fits.
     assert commands.matching_open_model_for_blocks(session, xvg, "A,D", "#2") is None
+
+
+def test_characterise_and_export_selected_summary_without_pae(
+    session, model, canned_result, tmp_path, monkeypatch,
+):
+    model.filename = str(tmp_path / "pair_sample_1.cif")
+    (tmp_path / "pair_pae_sample_0.npz").touch()
+    summary_path = tmp_path / "chosen summary.json"
+    summary_path.write_text(json.dumps({
+        "ptm": 0.8, "iptm": 0.5,
+        "chain_pair_iptm": [[0, 0.2, 0.7], [0.2, 0, 0.4], [0.7, 0.4, 0]],
+    }))
+    state = state_for(session)
+    state.interfaces["#1"] = canned_result
+    state.interface_params["#1"] = (("A",), ("D",), "heavy", 4.5)
+    monkeypatch.setattr(commands, "cmd_interface", lambda *a, **k: canned_result)
+    monkeypatch.setattr(commands, "cmd_interactions", lambda *a, **k: ())
+    monkeypatch.setattr(commands, "cmd_hotspots", lambda *a, **k: ())
+    _stub_report_analyses(monkeypatch)
+    result = cmd_characterise(session, "A", "D", model=model, style=False,
+                              predictor="opendde", summaryFile=str(summary_path))
+    expected = {"ptm": 0.8, "iptm_global": 0.5, "iptm": 0.7}
+    assert result["confidence"] == expected
+    assert "no PAE file" in result["skipped"]["interface_scores"]
+    assert "interface_scores" not in result
+    assert "predictor opendde" in commands.recipe_commands(session)[-1]
+    assert commands.quote_path(summary_path) in commands.recipe_commands(session)[-1]
+
+    path = tmp_path / "report.json"
+    cmd_report(session, str(path), model=model)
+    assert json.loads(path.read_text())["confidence"] == expected
+    path = tmp_path / "report.md"
+    cmd_report(session, str(path), model=model)
+    assert "Chain-pair ipTM | 0.700" in path.read_text()
+
+
+def test_capabilities_reads_summary_independently_of_pae(session, model, monkeypatch, tmp_path):
+    key = Key("#1", "A", 1, "", "ALA", "#1/A:1")
+    monkeypatch.setattr(commands, "plddt_values", lambda m: ((key, 90.0),))
+    model.filename = str(tmp_path / "job_sample_1.cif")
+    (tmp_path / "job_summary_confidence_sample_1.json").write_text('{"ptm": 0.79, "iptm": 0.0}')
+    caps = cmd_capabilities(session, model=model, predictor="esmfold2")
+    assert {"pTM", "ipTM"} <= set(caps.available)
+    assert "ipSAE" in caps.unavailable
+
+
+def test_explicit_confidence_rejects_conflicting_sample_identifiers(
+    session, model, tmp_path, monkeypatch,
+):
+    model.filename = str(tmp_path / "target_sample_10.cif.gz")
+    key = Key("#1", "A", 1, "", "ALA", "#1/A:1")
+    monkeypatch.setattr(commands, "plddt_values", lambda m: ((key, 90.0),))
+    monkeypatch.setattr(commands, "cbeta_and_plddt", lambda m: (((0, 0, 0),) * 3, (90,) * 3))
+    matrix = tmp_path / "target_full_data_sample_1.json"
+    values = [[0, 5, 3], [1, 0, 5], [3, 5, 0]]
+    matrix.write_text(json.dumps({"token_pair_pae": values}))
+    summary = tmp_path / "hand picked.json"
+    summary.write_text('{"iptm": 0.9, "sample_index": 1}')
+    caps = cmd_capabilities(session, model=model, predictor="esmfold2",
+                            paeFile=str(matrix), summaryFile=str(summary))
+    assert "identifies sample 1," in caps.unavailable["ipSAE"]
+    assert "declares sample_index=1," in caps.unavailable["ipTM"]
+    with pytest.raises(UserError, match="target_sample_10 identifies sample 10"):
+        cmd_ipsae(session, str(matrix), model=model)
+    matrix = matrix.rename(tmp_path / "hand picked matrix.json")
+    summary.write_text('{"iptm": 0.9, "sample_index": 10}')
+    scores = cmd_ipsae(session, str(matrix), model=model, summaryFile=str(summary))
+    assert scores["A-D"]["iptm_global"] == 0.9
+
+
+@pytest.mark.parametrize("command,args", [
+    (cmd_capabilities, ()), (cmd_ipsae, ()), (cmd_characterise, ("A", "D")),
+])
+def test_cli_rejects_misspelt_predictor_before_analysis(session, model, command, args):
+    with pytest.raises(UserError, match="Unknown predictor 'mol1'.*mol-1"):
+        command(session, *args, model=model, predictor="mol1")
+    assert not commands.recipe_commands(session)
+
+
+def test_group_scores_and_invalid_summary_are_reported_independently(
+    session, model, canned_result, tmp_path, monkeypatch,
+):
+    model.filename = str(tmp_path / "job_sample_1.cif")
+    (tmp_path / "job_full_data_sample_1.json").write_text(json.dumps({
+        "token_pair_pae": [[0, 1, 3], [1, 0, 5], [3, 5, 0]],
+    }))
+    summary = tmp_path / "job_summary_confidence_sample_1.json"
+    summary.write_text(json.dumps({
+        "ptm": 0.8, "iptm": 0.55,
+        "chain_pair_iptm": [[0, 0.91, 0.41], [0.91, 0, 0.31], [0.41, 0.31, 0]],
+    }))
+    state = state_for(session)
+    state.interface_params["#1"] = (("A", "B"), ("D",), "heavy", 4.5)
+    monkeypatch.setattr(commands, "cmd_interface", lambda *a, **k: canned_result)
+    monkeypatch.setattr(commands, "cmd_interactions", lambda *a, **k: ())
+    monkeypatch.setattr(commands, "cmd_hotspots", lambda *a, **k: ())
+    monkeypatch.setattr(commands, "cbeta_and_plddt", lambda m: (((0, 0, 0),) * 3, (90,) * 3))
+    _stub_report_analyses(monkeypatch)
+
+    def analyse(**options):
+        return cmd_characterise(session, "A,B", "D", style=False, predictor="mol-1",
+                                model=model, **options)
+
+    result = analyse()
+    assert result["confidence"] == {"ptm": 0.8, "iptm_global": 0.55}
+    assert {row["chains"] for row in result["interface_scores"]} == {"A-D", "B-D"}
+    assert state.metrics["#1"]["iptm"] == 0.41
+    assert state.metrics["#1"]["ipsae"] == max(row["ipsae"] for row in result["interface_scores"])
+
+    # Both a broken discovered file and a missing explicit choice surface in
+    # the response, without dropping the independently valid PAE scores.
+    summary.write_text("{invalid")
+    for path, options in ((summary, {}), (tmp_path / "missing.json",
+                                          {"summaryFile": str(tmp_path / "missing.json")})):
+        result = analyse(**options)
+        assert path.name in result["skipped"]["prediction_summary"]
+        assert session.logger.warnings[-1] == result["skipped"]["prediction_summary"]
+        assert "interface_scores" not in result["skipped"]
+        assert result["interface_scores"][0]["ipsae"] is not None
+        assert {"iptm", "iptm_global", "ptm"}.isdisjoint(state.metrics["#1"])
+
+
+def test_rmsf_table_maps_filtered_rows_and_rejects_partial_mismatches(
+    session, model, tmp_path,
+):
+    import dataclasses
+
+    a1, = model.chains[0].residues
+    a1i = dataclasses.replace(a1, insertion_code="A", atomspec="#1/A:1A")
+    model.chains[0].residues = (a1, a1i)
+    model.residues = tuple(r for chain in model.chains for r in chain.residues)
+    table = tmp_path / "per residue.tsv"
+    table.write_text("chain\tresSeq\ticode\trmsf_nm\nA\t1\tA\t0.2\nD\t1\t\t0\nA\t1\t\t0.5\n")
+    assert commands.cmd_flexibility(session, table, model=model) == {
+        "A:1A": 2, "D:1": 0, "A:1": 5,
+    }
+    result = commands.cmd_flexibility(session, table, model=model, chains="A")
+    assert result == {"A:1A": 2, "A:1": 5}
+    assert commands.quote_path(table) in commands.recipe_commands(session)[-1]
+    keys, placed, kind, unit = commands._metric_residue_values(
+        session, model, commands.model_ref(model), "rmsf", "max", "all",
+    )
+    assert (kind, unit) == ("sequential", "Å")
+    assert {keys[k].atomspec: v for k, v in placed.items()} == {"#1/A:1A": 2, "#1/A:1": 5}
+
+    old_values = state_for(session).flexibility["#1"].copy()
+    with pytest.raises(UserError, match="no data for chain"):
+        commands.cmd_flexibility(session, table, model=model, chains="B")
+    with table.open("a") as stream:
+        stream.write("A\t2\t\t0.1\n")
+    with pytest.raises(UserError, match="A:2"):
+        commands.cmd_flexibility(session, table, model=model)
+    assert state_for(session).flexibility["#1"] == old_values
+
+
+def test_rmsf_colours_use_exact_numbers_around_insertions(session, model, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    a1, = model.chains[0].residues
+    a1i = replace(a1, insertion_code="A", atomspec="#1/A:1A")
+    a2 = replace(a1, number=2, atomspec="#1/A:2")
+    model.chains[0].residues = (a1, a1i, a2)
+    model.residues = model.chains[0].residues
+    table = tmp_path / "openmm.csv"
+    table.write_text("chain,residue_number,insertion_code,rmsf_A\nA,1,A,1\nA,1,,2\nA,2,,2\n")
+    commands.cmd_flexibility(session, table, model=model)
+    issued = []
+    monkeypatch.setattr(commands, "_run", lambda s, c: issued.append(c))
+    commands.cmd_color_by(session, "rmsf", model=model, scope="all")
+    assert any("color #1/A:1,2 " in cmd for cmd in issued)
+    assert any("color #1/A:1A " in cmd for cmd in issued)
+    assert not any("color #1/A:1-2 " in cmd for cmd in issued)
+
+
+def test_hydrophobicity_targets_only_protein_and_records_whole_model(session, model, monkeypatch):
+    from dataclasses import replace
+
+    a1, = model.chains[0].residues
+    charged = replace(a1, name="ARG")
+    hydrophobic = replace(a1, name="ILE", insertion_code="A", atomspec="#1/A:1A")
+    modified = replace(a1, name="MSE", number=2, atomspec="#1/A:2")
+    dna = replace(a1, name="DA", polymer_type=2)
+    model.residues = [charged, hydrophobic, modified, dna]
+    groups = {}
+    monkeypatch.setattr(commands, "paint_residue_groups", lambda s, g, m: groups.update(g))
+    issued = []
+    monkeypatch.setattr(commands, "_run", lambda s, c: issued.append(c))
+
+    result = commands.cmd_color_by(session, "hydrophobicity", model=model, return_json=True)
+    assert result.json_value == {
+        "scheme": "hydrophobicity", "scope": "all", "colored_residues": 2, "no_data": 1,
+    }
+    assert groups == {
+        commands.HYDROPATHY_SCALE.colors[0]: [charged],
+        commands.HYDROPATHY_SCALE.colors[-1]: [hydrophobic],
+        commands.NO_DATA: [modified],
+    }
+    assert len(issued) == 1 and "colorTreatment blended" in issued[0]
+    assert commands.recipe_commands(session)[-1] == (
+        "molcompose color by hydrophobicity model #1 scope all"
+    )
+
+
+def test_secondary_assignment_and_interface_scope(session, model, monkeypatch):
+    a1, b1, d1 = (chain.residues[0] for chain in model.chains)
+    model.residues = (a1, b1, d1)
+    model.ss_assigned = False
+    groups, issued = {}, []
+    monkeypatch.setattr(commands, "paint_residue_groups", lambda s, g, m: groups.update(g))
+
+    def run(_session, command):
+        issued.append(command)
+        if command == "dssp #1":
+            model.ss_assigned = True
+            for r in model.residues:
+                r.is_helix, r.is_strand = (r is a1, r is d1)
+
+    monkeypatch.setattr(commands, "_run", run)
+    with pytest.raises(UserError, match="interface"):
+        commands.cmd_color_by(session, "secondary", model=model, scope="interface")
+    assert not issued
+    state_for(session).interfaces["#1"] = InterfaceResult(
+        (commands.residue_key("#1", a1),), (commands.residue_key("#1", d1),), (), 4.5,
+    )
+    result = commands.cmd_color_by(session, "secondary", model=model, scope="interface")
+    assert result["colored_residues"] == 2
+    assert groups == {
+        commands.SECONDARY_COLORS["Helix"]: [a1], commands.SECONDARY_COLORS["Strand"]: [d1],
+    }
+    result = commands.cmd_color_by(session, "secondary", model=model)
+    assert result["colored_residues"] == 3
+    assert groups[commands.SECONDARY_COLORS["Coil"]] == [b1]
+    assert issued.count("dssp #1") == 1
+    assert all("colorTreatment distinct" in key for key in issued[1:])
+
+
+def test_protein_color_schemes_reject_empty_input_before_painting(session, model, monkeypatch):
+    model.residues = []
+    with pytest.raises(UserError, match="No protein residues"):
+        commands.cmd_color_by(session, "secondary", model=model)
+    unknown = model.chains[0].residues[0]
+    unknown.name = "UNK"
+    model.residues = [unknown]
+    with pytest.raises(UserError, match="No standard amino acids"):
+        commands.cmd_color_by(session, "hydrophobicity", model=model)
+    model.ss_assigned = False
+    monkeypatch.setattr(commands, "_run", lambda s, c: None)
+    with pytest.raises(UserError, match="could not assign secondary structure"):
+        commands.cmd_color_by(session, "secondary", model=model)
+    assert not commands.recipe_commands(session)
+
+
+def test_lighting_command_is_replayable_without_a_model(session, monkeypatch):
+    calls = []
+    monkeypatch.setattr(commands, "set_scene_lighting", lambda s, mode: calls.append(mode))
+    with pytest.raises(UserError, match="cel or default"):
+        commands.cmd_lighting(session, "unknown")
+    assert not calls
+    result = commands.cmd_lighting(session, "Cel", return_json=True)
+    assert result.json_value == result.python_value == "cel"
+    commands.cmd_lighting(session, "default")
+    assert calls == ["cel", "default"]
+    assert commands.recipe_commands(session) == (
+        "molcompose lighting cel", "molcompose lighting default",
+    )
+
+
+def test_cel_session_restore_follows_native_view_restore(session, monkeypatch):
+    from chimerax.core.triggerset import DEREGISTER
+
+    from src import lighting_state
+    from src.lighting_state import CelLightingState
+
+    calls, handlers = [], {}
+    baseline = {"lighting": {"ambient_light_intensity": 0.35}}
+    monkeypatch.setattr(lighting_state, "scene_lighting_baseline", lambda s: baseline)
+    monkeypatch.setattr(lighting_state, "current_scene_lighting", lambda s: "cel")
+    monkeypatch.setattr(
+        lighting_state, "set_scene_lighting", lambda s, mode, **kw: calls.append((mode, kw)),
+    )
+    manager = CelLightingState.register(session)
+    assert manager.include_state()
+    snapshot = manager.take_snapshot(session, flags=1)
+    session.triggers = SimpleNamespace(add_handler=handlers.__setitem__)
+    session.restore_options = {}
+    assert CelLightingState.restore_snapshot(session, snapshot) is manager
+    assert not calls
+    assert handlers["end restore session"](None, session) is DEREGISTER
+    manager.reset_state(session)
+    assert calls == [("cel", {"baseline": baseline}), ("default", {})]

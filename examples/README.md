@@ -45,12 +45,12 @@ The decomposition file carries both GB and PB results, so name which one.
 open examples/data/1brs/1brs_AD_repaired.pdb
 molcompose interface A D model #1
 molcompose energy examples/data/1brs/FINAL_DECOMP_MMPBSA.dat chains A:A,B:D model #1 solvation gb
-molcompose color by energy model #1
+molcompose color by mmpbsa model #1
 ```
 
 ```chimerax
-molcompose flexibility examples/data/1brs/rmsf_complex_CA.xvg model #1
-molcompose color by flexibility model #1
+molcompose flexibility examples/data/1brs/rmsf_complex_CA.xvg model #1 chains A,D
+molcompose color by rmsf model #1
 ```
 
 ### A prediction, read where the engine left it

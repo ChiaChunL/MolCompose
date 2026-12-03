@@ -191,6 +191,17 @@ def plddt_values(model) -> tuple[tuple[ResidueKey, float], ...]:
     return tuple(values)
 
 
+def bfactor_limits(model) -> tuple[float, float] | None:
+    """Observed atom B-factor range used by ChimeraX's whole-model palette."""
+    import math
+
+    values = model.atoms.bfactors
+    if not len(values):
+        return None
+    low, high = float(values.min()), float(values.max())
+    return (low, high) if math.isfinite(low) and math.isfinite(high) else None
+
+
 def interaction_atoms(model, residue_keys: Iterable[ResidueKey]) -> tuple[AtomRecord, ...]:
     """All heavy atoms (with names) of the given residues, for interaction typing."""
     wanted = {(key.chain_id, key.number, key.insertion_code) for key in residue_keys}

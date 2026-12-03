@@ -166,7 +166,7 @@ def methods_paragraph(data: ReportData) -> str:
             "IC-NIS contacts model (Vangone & Bonvin, eLife 2015) using "
             "ChimeraX solvent-accessible surface areas."
         )
-    if data.confidence:
+    if data.confidence and data.confidence.get("mean_plddt") is not None:
         confidence = data.confidence
         sentence = (
             f"For this predicted model the mean pLDDT is "
@@ -290,7 +290,12 @@ def render_markdown(data: ReportData) -> str:
             f"@ {data.affinity['temperature']:g} °C |"
         )
     if data.confidence:
-        lines.append(f"| Mean pLDDT | {data.confidence['mean_plddt']:.1f} |")
+        if data.confidence.get("mean_plddt") is not None:
+            lines.append(f"| Mean pLDDT | {data.confidence['mean_plddt']:.1f} |")
+        for key, label in (("ptm", "pTM"), ("iptm_global", "Whole-complex ipTM"),
+                           ("iptm", "Chain-pair ipTM")):
+            if data.confidence.get(key) is not None:
+                lines.append(f"| {label} | {data.confidence[key]:.3f} |")
         if data.confidence.get("iplddt") is not None:
             lines.append(f"| Interface pLDDT | {data.confidence['iplddt']:.1f} |")
         if data.confidence.get("pdockq") is not None:

@@ -48,11 +48,16 @@ PREDICTOR_VALUES = (
     "alphafold-db",
     "af2-multimer",
     "protenix",
+    "mol-1",
+    "opendde",
+    "esmfold2",
     "boltz",
     "colabfold",
     "chai",
 )
-SEQUENCE_SOURCE_VALUES = ("interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa")
+SEQUENCE_SOURCE_VALUES = ("interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf")
+COLOR_SCHEME_VALUES = ("hydrophobicity", "secondary")
+LIGHTING_VALUES = ("default", "cel")
 
 Preset = Literal[*PRESET_VALUES]
 Criterion = Literal[*CRITERION_VALUES]
@@ -62,6 +67,9 @@ Statistic = Literal[*STATISTIC_VALUES]
 HotspotMetric = Literal[*HOTSPOT_METRIC_VALUES]
 Predictor = Literal[*PREDICTOR_VALUES]
 SequenceSource = Literal[*SEQUENCE_SOURCE_VALUES]
+ColorScheme = Literal[*COLOR_SCHEME_VALUES]
+ColorScope = Literal["all", "interface"]
+LightingMode = Literal[*LIGHTING_VALUES]
 FocusTarget = Literal["model", "interface"]
 PythiaTool = Literal["pythia", "pythia-ppi"]
 FigureGoal = Literal[
@@ -73,6 +81,9 @@ FigureGoal = Literal[
     "confidence",
     "whole-complex",
     "metric-map",
+    *COLOR_SCHEME_VALUES,
+    "default-lighting",
+    "cel-lighting",
 ]
 EvidenceKind = Literal["ddg", "energy", "flexibility", "pythiastudio"]
 Solvation = Literal["pb", "gb"]
@@ -222,6 +233,8 @@ class AssistantOutcome(TypedDict):
     group_a: NotRequired[list[str]]
     group_b: NotRequired[list[str]]
     preset: NotRequired[str]
+    color_scheme: NotRequired[ColorScheme]
+    lighting: NotRequired[LightingMode]
     operations: NotRequired[list[str]]
     data: NotRequired[dict[str, object]]
     result: NotRequired[dict[str, object]]

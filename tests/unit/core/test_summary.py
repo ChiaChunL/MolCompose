@@ -58,6 +58,25 @@ def test_the_three_engines_that_report_per_pair_do(tmp_path, name, payload, engi
     assert summary.pair(0, 1) == pytest.approx(payload["chain_pair_iptm"][0][1])
 
 
+@pytest.mark.parametrize("predictor", ["mol-1", "opendde"])
+def test_protenix_layout_preserves_declared_predictor(tmp_path, predictor):
+    path = write(tmp_path, "x_summary_confidence_sample_1.json", PROTENIX)
+    summary = parse(path, predictor=predictor)
+    assert summary.engine == predictor
+    assert summary.iptm == PROTENIX["iptm"]
+    assert summary.pair(0, 1) == PROTENIX["chain_pair_iptm"][0][1]
+    assert parse(path).engine == "protenix"
+
+
+def test_foldinterface_esmfold2_summary_only_has_whole_complex_scores(tmp_path):
+    path = write(tmp_path, "x_summary_confidence_sample_1.json",
+                 {"ptm": 0.8, "iptm": 0.7, "sample_index": 1, "plddt": 91.0})
+    summary = parse(path, predictor="esmfold2")
+    assert (summary.engine, summary.ptm, summary.iptm) == ("esmfold2", 0.8, 0.7)
+    assert summary.chain_pair_iptm is None
+    assert parse(path).engine == "generic"
+
+
 def test_boltz_reports_only_a_whole_complex_figure(tmp_path):
     """Which must not be passed off as an interface score."""
     summary = parse(write(tmp_path, "confidence_x_model_0.json", BOLTZ))

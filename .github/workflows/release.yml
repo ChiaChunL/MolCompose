@@ -7,12 +7,12 @@ name: Release
 # release by hand. The Toolshed is where users actually get it.
 #
 # Tag format decides what runs:
-#   v0.1.3       the bundle release; makes the GitHub Release for the hand-built wheel
+#   v0.1.4       the bundle release; makes the GitHub Release for the hand-built wheel
 #   mcp-v0.1.2   the agent bridge; builds, checks and publishes to PyPI
 #
 # Two prefixes rather than one tag for both, because the two version numbers
-# move independently: the bundle is at 0.1.3 while the bridge is at 0.1.2, and
-# a shared tag would force a version bump on whichever did not change.
+# move independently and a shared tag would force a version bump on whichever
+# did not change.
 
 on:
   push:

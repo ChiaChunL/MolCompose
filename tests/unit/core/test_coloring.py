@@ -4,12 +4,17 @@ import pytest
 
 from src.core.coloring import (
     DIVERGING,
+    HYDROPATHY_SCALE,
+    SECONDARY_COLORS,
+    SECONDARY_KEY,
     SEQUENTIAL,
     ColorScale,
     assign,
     build_scale,
     group_by_color,
+    hydropathy_value,
     quantile,
+    secondary_class,
 )
 
 
@@ -167,4 +172,35 @@ def test_the_reversed_scale_still_labels_signed_values():
     labels = [label for _colour, label in scale.key_labels]
     assert any(text.startswith("-") for text in labels)
     assert any(text.startswith("+") for text in labels)
+
+
+def test_hydropathy_uses_residue_identity_and_fixed_endpoints():
+    scale = HYDROPATHY_SCALE
+    assert (scale.low, scale.high) == (-4.5, 4.5)
+    assert hydropathy_value("Arg") == scale.low
+    assert hydropathy_value("ILE") == scale.high
+    assert hydropathy_value("ASP") == hydropathy_value("ASN") == -3.5
+    assert hydropathy_value(" val ") == 4.2
+    assert scale.color_for(4.2) not in scale.colors
+    assert scale.key_labels == (
+        (scale.color_for(scale.low), "-4.5"),
+        (scale.color_for(0.0), "0"),
+        (scale.color_for(scale.high), "+4.5"),
+    )
+
+
+@pytest.mark.parametrize("name", ["UNK", "MSE", "SEP", "DA", "HOH", ""])
+def test_residues_outside_the_published_hydropathy_scale_have_no_value(name):
+    assert hydropathy_value(name) is None
+
+
+def test_secondary_structure_key_matches_each_residue_assignment():
+    labels = [
+        secondary_class(is_helix=True, is_strand=False),
+        secondary_class(is_helix=False, is_strand=True),
+        secondary_class(is_helix=False, is_strand=False),
+    ]
+    assert labels == ["Helix", "Strand", "Coil"]
+    assert SECONDARY_KEY == tuple((SECONDARY_COLORS[label], label) for label in labels)
+    assert len(set(SECONDARY_COLORS.values())) == 3
 

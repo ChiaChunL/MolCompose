@@ -8,7 +8,9 @@ from src.core.prediction import (
     REFERENCE_METRICS,
     STRUCTURE_METRICS,
     assess,
+    expected_names,
     find_pae_file,
+    find_summary_file,
 )
 
 
@@ -126,6 +128,42 @@ def test_pae_discovery_matches_the_protenix_sample_number(tmp_path):
     for number in range(3):
         found = find_pae_file(tmp_path / f"cplx_sample_{number}.cif", "protenix")
         assert found == str(tmp_path / f"cplx_full_data_sample_{number}.json")
+
+
+@pytest.mark.parametrize("predictor", ["generic", "protenix", "mol-1", "opendde", "esmfold2"])
+def test_sample_companions_match_target_and_index_independently(tmp_path, predictor):
+    model = tmp_path / "x_sample_1.cif"
+    for decoy in ("x_pae_sample_10.npz", "x_full_data_sample_0.json",
+                  "x_summary_confidence_sample_10.json", "other_pae_sample_1.npz",
+                  "other_summary_confidence_sample_1.json", "x_summary_confidences.json"):
+        (tmp_path / decoy).touch()
+    assert find_pae_file(model, predictor) is None
+    assert find_summary_file(model, predictor) is None
+
+    summary = tmp_path / "x_summary_confidence_sample_1.json"
+    summary.touch()
+    assert find_summary_file(model, predictor) == str(summary)
+    assert find_pae_file(model, predictor) is None
+
+    compact = tmp_path / "x_pae_sample_1.npz"
+    compact.touch()
+    assert find_pae_file(model, predictor) == str(compact)
+    assert compact.name in expected_names(model, predictor)
+
+    native = tmp_path / "x_full_data_sample_1.json"
+    native.touch()
+    preferred = compact if predictor == "esmfold2" else native
+    assert find_pae_file(model, predictor) == str(preferred)
+    assert expected_names(model, predictor)[0] == preferred.name
+    summary.unlink()
+    assert find_summary_file(model, predictor) is None
+
+
+def test_compressed_structure_keeps_its_sample_index(tmp_path):
+    model = tmp_path / "x_sample_2.cif.gz"
+    for index in (0, 2):
+        (tmp_path / f"x_pae_sample_{index}.npz").touch()
+    assert find_pae_file(model) == str(tmp_path / "x_pae_sample_2.npz")
 
 
 def test_pae_discovery_returns_none_when_absent(tmp_path):
@@ -358,3 +396,38 @@ def test_a_ranked_copy_with_no_ranking_file_resolves_to_nothing(tmp_path):
     (tmp_path / "result_model_1_multimer_v3_pred_0.pkl").write_bytes(b"")
     (tmp_path / "ranked_0.pdb").write_text("")
     assert find_pae_file(str(tmp_path / "ranked_0.pdb")) is None
+
+
+def test_renamed_model_does_not_import_an_unrelated_sample(tmp_path):
+    from src.core.prediction import find_pae_file, find_summary_file
+
+    model = tmp_path / "renamed.cif"
+    (tmp_path / "job_pae_sample_0.npz").touch()
+    (tmp_path / "job_summary_confidence_sample_0.json").touch()
+    assert find_pae_file(model, "esmfold2") is None
+    assert find_summary_file(model, "mol-1") is None
+    for predictor in ("mol-1", "opendde", "esmfold2"):
+        assert expected_names(model, predictor, "summary") == ()
+        assert expected_names(model, predictor, "pae") == ()
+
+
+@pytest.mark.parametrize(("predictor", "matrix", "summary"), [
+    ("generic", "pae_x_model_10.npz", "confidence_x_model_10.json"),
+    ("boltz", "pae_x_model_10.npz", "confidence_x_model_10.json"),
+    ("alphafold-server", "x_full_data_10.json", "x_summary_confidences_10.json"),
+    ("alphafold3", "x_model_10_confidences.json", "x_model_10_summary_confidences.json"),
+])
+def test_indexed_model_disallows_wildcard_and_shared_fallbacks(
+    tmp_path, predictor, matrix, summary,
+):
+    model = tmp_path / "x_model_10.cif.gz"
+    for basename in (matrix, summary, "x_summary_confidences_10.json"):
+        (tmp_path / basename.replace("10", "1")).touch()
+    for shared in ("x_confidences.json", "x_summary_confidences.json"):
+        (tmp_path / shared).touch()
+    assert find_pae_file(model, predictor) is None
+    assert find_summary_file(model, predictor) is None
+    (tmp_path / matrix).touch()
+    (tmp_path / summary).touch()
+    assert find_pae_file(model, predictor) == str(tmp_path / matrix)
+    assert find_summary_file(model, predictor) == str(tmp_path / summary)

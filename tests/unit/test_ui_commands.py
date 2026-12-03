@@ -22,19 +22,17 @@ def test_every_panel_metric_builds_a_command():
         assert color_by_command("#1", metric) == f"molcompose color by {metric} model #1"
 
 
-def test_scope_reaches_only_the_metric_that_can_use_it():
-    """pLDDT and B-factor are whole-model by nature; the keyword is rejected.
-
-    ΔΔG is the one metric with a genuine choice — the loaded data is usually
-    whole-chain while the question is usually about the interface — so it is
-    the only one that carries a scope onto the command line.
-    """
+def test_scope_reaches_metrics_with_a_choice_of_residues():
     from src.ui.tool import color_by_command
 
     assert color_by_command("#1", "ddg", "all").endswith(" scope all")
+    assert color_by_command("#1", "rmsf", "all").endswith(" scope all")
     assert "scope" not in color_by_command("#1", "ddg")
     # A whole-model metric does not gain a keyword it cannot honour.
     assert "scope" not in color_by_command("#1", "bfactor", "all")
+    for scheme in ("hydrophobicity", "secondary"):
+        assert "scope" not in color_by_command("#1", scheme, "all")
+        assert color_by_command("#1", scheme, "interface").endswith(" scope interface")
 
 
 def test_an_unknown_scope_is_refused():

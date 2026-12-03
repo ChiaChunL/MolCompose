@@ -452,6 +452,17 @@ class TestMDCommands:
             "chains A,D model #2"
         )
 
+    def test_rmsf_table_uses_file_chains_or_an_explicit_subset(self):
+        path = "/tmp/rmsf.TSV"
+        assert build_flexibility_command(path, model="#2") == (
+            'molcompose flexibility "/tmp/rmsf.TSV" model #2'
+        )
+        assert build_flexibility_command(path, "A") == (
+            'molcompose flexibility "/tmp/rmsf.TSV" chains A'
+        )
+        with pytest.raises(ValueError, match="file order"):
+            build_flexibility_command("/tmp/f.xvg")
+
     def test_flexibility_quotes_a_path_with_spaces(self):
         """gmx output lands in run directories people name freely."""
         command = build_flexibility_command("/tmp/my run/Complex_CA.xvg", "A,D")

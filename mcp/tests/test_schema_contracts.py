@@ -7,14 +7,14 @@ import pytest
 from molcompose_mcp.server import create_server
 
 LEGACY_TOOLS = {
-    "list_models", "open_structure", "apply_style", "characterise_interface",
+    "list_models", "open_structure", "apply_style", "color_structure", "characterise_interface",
     "detect_interface", "detect_all_interfaces", "focus", "show_hbonds",
     "write_report", "predict_ddg_pythiastudio", "load_energy", "list_blocks",
     "load_flexibility", "load_ddg", "rank_hotspots", "measure_buried_area",
     "predict_affinity", "analyze_interactions", "compute_ipsae",
     "score_against_reference", "check_capabilities", "get_confidence",
     "show_contacts", "reset", "export_figure", "export_sequence_coloring",
-    "run_native", "render_preview", "get_recipe",
+    "run_native", "render_preview", "get_recipe", "set_lighting",
 }
 
 ASSISTANT_TOOLS = {
@@ -32,12 +32,12 @@ READ_ONLY = {
     "render_preview", "get_recipe", "inspect_session",
 }
 SESSION_MUTATION = {
-    "apply_style", "characterise_interface", "detect_interface",
+    "apply_style", "color_structure", "characterise_interface", "detect_interface",
     "detect_all_interfaces", "focus", "show_hbonds", "load_energy",
     "load_flexibility", "load_ddg", "rank_hotspots", "measure_buried_area",
     "predict_affinity", "analyze_interactions", "compute_ipsae",
     "score_against_reference", "show_contacts", "reset", "run_native",
-    "analyse_interface", "compose_figure",
+    "analyse_interface", "compose_figure", "set_lighting",
 }
 LOCAL_WRITE = {
     "write_report", "export_figure", "export_sequence_coloring", "export_artifact",
@@ -195,6 +195,10 @@ def test_export_artifact_schema_describes_each_file_quality_check():
 
 def test_finite_choices_are_machine_readable_enums():
     tools = _tools()
+    predictors = {
+        "generic", "alphafold3", "alphafold-server", "alphafold-db", "af2-multimer",
+        "protenix", "boltz", "colabfold", "chai", "esmfold2", "mol-1", "opendde",
+    }
     expected = {
         ("apply_style", "preset"): {
             "clean-cartoon", "complex-by-chain", "interface-focus", "flat-outline",
@@ -204,6 +208,9 @@ def test_finite_choices_are_machine_readable_enums():
             "predicted-structure", "metric-map", "design-reference",
         },
         ("characterise_interface", "criterion"): {"heavy", "cbeta", "vdw"},
+        ("color_structure", "scheme"): {"hydrophobicity", "secondary"},
+        ("color_structure", "scope"): {"all", "interface"},
+        ("set_lighting", "mode"): {"default", "cel"},
         ("detect_interface", "criterion"): {"heavy", "cbeta", "vdw"},
         ("detect_all_interfaces", "criterion"): {"heavy", "cbeta", "vdw"},
         ("focus", "target"): {"model", "interface"},
@@ -212,18 +219,18 @@ def test_finite_choices_are_machine_readable_enums():
         ("load_ddg", "format"): {"tabular", "pythia", "pythia-ppi"},
         ("load_ddg", "statistic"): {"min", "max", "mean"},
         ("rank_hotspots", "metric"): {"dsasa", "energy"},
-        ("check_capabilities", "predictor"): {
-            "generic", "alphafold3", "alphafold-server", "alphafold-db",
-            "af2-multimer", "protenix", "boltz", "colabfold", "chai",
-        },
+        ("check_capabilities", "predictor"): predictors,
+        ("characterise_interface", "predictor"): predictors,
+        ("analyse_interface", "predictor"): predictors,
+        ("compute_ipsae", "predictor"): predictors,
         ("export_sequence_coloring", "source"): {
-            "interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa",
+            "interface", "plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf",
         },
         ("analyse_interface", "criterion"): {"heavy", "cbeta", "vdw"},
         ("compose_figure", "goal"): {
             "interface-overview", "interaction-closeup", "binder-closeup",
             "epitope-surface", "hotspot-map", "confidence", "whole-complex",
-            "metric-map",
+            "metric-map", "hydrophobicity", "secondary", "default-lighting", "cel-lighting",
         },
         ("load_external_evidence", "kind"): {
             "ddg", "energy", "flexibility", "pythiastudio",

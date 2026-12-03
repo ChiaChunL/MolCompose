@@ -9,22 +9,35 @@ The `assistant` profile embeds routine guidance in its tools. The `expert`
 and default `all` profiles also expose the `molcompose://skill` resource for
 low-level workflows; its source is [SKILL.md](../skill/SKILL.md).
 
-The 29 expert tools are:
+The 31 expert tools include the following groups.
 
 - Discovery: `list_models`, `open_structure`, `list_blocks`, `check_capabilities`,
   `get_confidence`, `get_recipe`.
 - Analysis: `characterise_interface`, `detect_interface`, `detect_all_interfaces`,
   `measure_buried_area`, `predict_affinity`, `rank_hotspots`, `analyze_interactions`,
   `compute_ipsae`, `score_against_reference`.
-- Views: `apply_style`, `focus`, `show_contacts`, `show_hbonds`, `reset`,
+- Views: `apply_style`, `color_structure`, `set_lighting`, `focus`, `show_contacts`, `show_hbonds`, `reset`,
   `run_native`, `render_preview`.
 - Data and export: `load_energy`, `load_flexibility`, `load_ddg`, `write_report`,
   `export_figure`, `export_sequence_coloring`.
 - External prediction: `predict_ddg_pythiastudio`.
 
+Use `color_structure(scheme="hydrophobicity", model="#1")` or
+`scheme="secondary"` to colour a protein in its current representation.
+The default scope is `all`. Set `scope="interface"` to colour the detected
+interface. In the assistant profile, `compose_figure` accepts
+`goal="hydrophobicity"` and `goal="secondary"` for whole-model colouring.
+
+Use `set_lighting(mode="cel")` to light the scene with four tonal bands and
+dark outlines. The assistant goal is `cel-lighting`. To restore the previous
+lighting, use mode `default` or the assistant goal `default-lighting`.
+
 Tool schemas define finite choices and numeric bounds. `render_preview` returns
 MCP native image content rather than a JSON result. Preview-before-export is
 an agent workflow rule, not a server-side export lock.
+
+`load_flexibility` returns the imported RMSF values in ångströms under
+`value`, keyed by chain and residue (for example, `A:42A`).
 
 ## Results and precision
 

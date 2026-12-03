@@ -4,11 +4,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from .contracts import (
+    COLOR_SCHEME_VALUES,
     ArtifactFileCheck,
     ArtifactQualityResult,
     AssistantOutcome,
     EvidenceKind,
     FigureGoal,
+    LightingMode,
 )
 
 CONTRACT_VERSION = "1"
@@ -31,6 +33,7 @@ INTERFACE_FIGURE_GOALS = {
     "epitope-surface",
     "hotspot-map",
 }
+FIGURE_LIGHTING: dict[str, LightingMode] = {"cel-lighting": "cel", "default-lighting": "default"}
 
 
 def artifact_quality(
@@ -165,7 +168,12 @@ def choose_interface(
 
 
 def figure_plan(goal: FigureGoal, *, interface_ready: bool) -> AssistantOutcome:
-    """Map a documented intent to an existing preset, never a new style."""
+    """Map a figure goal to a preset, residue colouring or scene lighting."""
+    if goal in FIGURE_LIGHTING:
+        return {"status": "completed", "lighting": FIGURE_LIGHTING[goal],
+                "operations": ["set_lighting"]}
+    if goal in COLOR_SCHEME_VALUES:
+        return {"status": "completed", "color_scheme": goal, "operations": ["color_structure"]}
     if goal in INTERFACE_FIGURE_GOALS and not interface_ready:
         return {
             "status": "needs_input",

@@ -47,7 +47,7 @@ def test_every_data_line_is_seven_integers_then_a_comment():
     text = scf_text([(3, "#FF7D45", "pLDDT 0-50")], header=("made by a test",))
     lines = text.splitlines()
     assert lines[0] == "# made by a test"
-    assert lines[1] == "3 3 1 1 255 125 69  # pLDDT 0-50"
+    assert lines[1] == "2 2 1 1 255 125 69  # pLDDT 0-50"
     numbers, _, comment = lines[1].partition("#")
     assert len(numbers.split()) == 7
     assert comment.strip() == "pLDDT 0-50"
@@ -76,7 +76,7 @@ def test_no_line_is_ever_indented():
 
 
 def test_the_sequence_index_is_one_based():
-    assert scf_text([(1, "#FF0000", "")], sequence_index=2).startswith("1 1 2 2 ")
+    assert scf_text([(1, "#FF0000", "")], sequence_index=2).startswith("0 0 2 2 ")
     with pytest.raises(ValueError, match="1-based"):
         scf_text([(1, "#FF0000", "")], sequence_index=0)
 

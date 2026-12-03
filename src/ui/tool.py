@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from chimerax.atomic import Residue
 from chimerax.atomic.widgets import AtomicStructureMenuButton
 from chimerax.core.tools import ToolInstance
 from chimerax.ui import MainToolWindow
@@ -19,11 +20,12 @@ from Qt.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -40,8 +42,9 @@ from Qt.QtWidgets import (
     QWidget,
 )
 
-from ..adapters.exporter import COLUMN_MM, MM_PER_INCH, pixels_for, quote_path
+from ..adapters.exporter import COLUMN_MM, MM_PER_INCH, ExportOptions, pixels_for, quote_path
 from ..adapters.model_context import (
+    bfactor_limits,
     experimental_method,
     model_ref,
     plddt_values,
@@ -75,7 +78,6 @@ from ..core.agent_session import (
 )
 from ..core.blocks import KINDS as BLOCK_KINDS
 from ..core.blocks import LABELS as BLOCK_LABELS
-from ..core.blocks import block_name
 from ..core.confidence import build_report
 from ..core.presets import BODY_GREY, PRESETS, get_preset, grouped_presets
 from ..core.report import is_agent
@@ -83,7 +85,7 @@ from ..core.report import is_agent
 # Narrow enough to dock beside the graphics window without the cards
 # collapsing. Everything inside has to survive this width, which is why the
 # button rows wrap rather than run off the edge.
-MINIMUM_PANEL_WIDTH = 300
+MINIMUM_PANEL_WIDTH = 220
 
 # ChimeraX's own scheme for bundle documentation: the page that shipped with
 # this install, not a URL that can go stale or need a network.
@@ -95,6 +97,20 @@ HELP_PAGE = "help:user/tools/molcompose.html"
 
 _TARGETS = ("model", "interface", "faceon", "openbook")
 _CRITERIA = ("heavy", "cbeta", "vdw")
+PREDICTOR_LABELS = {
+    "generic": "Detect automatically",
+    "alphafold3": "AlphaFold 3",
+    "alphafold-server": "AlphaFold Server",
+    "alphafold-db": "AlphaFold DB",
+    "af2-multimer": "AlphaFold 2 Multimer",
+    "protenix": "Protenix",
+    "mol-1": "Mol-1",
+    "opendde": "OpenDDE",
+    "esmfold2": "ESMFold2 (Fast / Full)",
+    "boltz": "Boltz / Boltz-2",
+    "colabfold": "ColabFold",
+    "chai": "Chai-1",
+}
 _CRITERION_DEFAULT_CUTOFF = {"heavy": 4.5, "cbeta": 8.0, "vdw": -0.4}
 _AGENT_BRIDGE_POLL_MS = 100
 _AGENT_BRIDGE_MAX_POLLS = 20
@@ -124,13 +140,13 @@ _PANEL_QSS = """
 QWidget#content { background: #F1F2F7; }
 QScrollArea { border: none; background: #F1F2F7; }
 QTabWidget::pane { border: none; padding-top: 10px; }
-QTabBar { qproperty-drawBase: 0; }
+QTabBar { qproperty-drawBase: 0; background: #F1F2F7; }
 QTabBar::tab {
     border: none;
     border-radius: 16px;
     padding: 8px 16px;
     margin: 2px 3px;
-    background: transparent;
+    background: #F1F2F7;
     color: #5d6068;
 }
 QTabBar::tab:selected { background: #4F46E5; color: white; font-weight: 600; }
@@ -155,6 +171,7 @@ QPushButton#primary { background: #4F46E5; color: white; font-weight: 600; }
 QPushButton#primary:hover { background: #4338CA; }
 QPushButton#tonal { background: #EEF2FF; color: #4F46E5; font-weight: 600; }
 QPushButton#tonal:hover { background: #E0E7FF; }
+QPushButton#lighting:checked { background: #182C33; color: white; font-weight: 600; }
 /* Disabled has to *look* disabled. Without these rules a tonal button kept
    its indigo-on-lavender emphasis when disabled, so a pLDDT button on a
    crystal structure read as highlighted-and-broken rather than as
@@ -225,7 +242,31 @@ QComboBox, QDoubleSpinBox, QSpinBox {
 }
 QComboBox::item { color: #2f323a; }
 QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border: 1px solid #4F46E5; }
+QAbstractSpinBox { padding-right: 20px; color: #2f323a; }
+QAbstractSpinBox:disabled { color: #9094A1; background: #F6F7FA; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 18px;
+    right: 2px;
+    border: none;
+    background: transparent;
+}
+QAbstractSpinBox::up-button { subcontrol-position: top right; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; }
+QAbstractSpinBox::up-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-up-16.png);
+    width: 8px; height: 8px;
+}
+QAbstractSpinBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 8px; height: 8px;
+}
 QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow {
+    image: url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);
+    width: 12px;
+    height: 12px;
+}
 QComboBox QAbstractItemView {
     background: white;
     border: 1px solid #DDE0EA;
@@ -289,11 +330,16 @@ QLabel#metric {
     border-radius: 8px;
     padding: 8px 10px;
 }
-QLabel#status {
+QPlainTextEdit#status {
+    color: #312E81;
+    background: #EEF2FF;
+    border: none;
+    border-radius: 8px;
+    padding: 0px 5px;
+}
+QPlainTextEdit#status[error="true"] {
     color: #B42318;
     background: #FEF3F2;
-    border-radius: 8px;
-    padding: 6px 10px;
 }
 QPlainTextEdit#chatLog {
     background: white;
@@ -316,21 +362,21 @@ QPlainTextEdit#chatDetails {
     font-family: Menlo, monospace;
     font-size: 12px;
 }
-QLabel#agentRunStatus {
+QPlainTextEdit#agentRunStatus {
     color: #4F46E5;
     background: #EEF2FF;
     border-radius: 8px;
     padding: 7px 10px;
     font-weight: 600;
 }
-QLabel#agentVerified {
+QPlainTextEdit#agentVerified {
     color: #166534;
     background: #F0FDF4;
     border: 1px solid #BBF7D0;
     border-radius: 8px;
     padding: 8px 10px;
 }
-QLabel#agentUnverified {
+QPlainTextEdit#agentUnverified {
     color: #92400E;
     background: #FFFBEB;
     border: 1px solid #FDE68A;
@@ -348,7 +394,7 @@ QPlainTextEdit#chatInput {
 /* The agent tab's status strip: which CLI, whether the bridge is up. A muted
    line rather than a heading, because it reports rather than instructs — the
    same weight as the print-size hint on the Export card. */
-QLabel#agentStatus {
+QPlainTextEdit#agentStatus {
     color: #5d6068;
     background: #F7F8FC;
     border: 1px solid #EAECF3;
@@ -356,7 +402,7 @@ QLabel#agentStatus {
     padding: 7px 10px;
     font-size: 12px;
 }
-QLabel#agentStatusWarn {
+QPlainTextEdit#agentStatusWarn {
     color: #92400E;
     background: #FFFBEB;
     border: 1px solid #FDE68A;
@@ -396,7 +442,7 @@ QLabel#examples {
     color: #3c3f47;
     font-size: 12px;
 }
-QLabel#code {
+QLabel#code, QPlainTextEdit#code {
     /* Menlo only, plus the generic. Naming Consolas — a Windows font — made Qt
        populate its whole font-family alias table looking for it, which it
        reports as "Populating font family aliases took 263 ms" on every
@@ -470,7 +516,7 @@ def focus_command(model_spec: str, target: str) -> str:
         raise ValueError(
             f"focus target must be one of {', '.join(_TARGETS)}: {target}"
         )
-    return f"molcompose focus {target} model {_validated_model_spec(model_spec)}"
+    return f"molcompose focus target {target} model {_validated_model_spec(model_spec)}"
 
 
 def export_command(  # noqa: PLR0913 - one keyword per export option
@@ -539,7 +585,11 @@ def dockq_command(model_spec: str, reference_spec: str, chain_map: str = "") -> 
 
 # Kept in step with COLOR_METRICS in commands.py. It was ("ddg", "dsasa")
 # while the panel offered a pLDDT button, so the button raised on every click.
-COLOR_METRICS = ("plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf")
+STRUCTURE_COLOR_HINTS = {
+    "hydrophobicity": "Colour protein residues on the fixed Kyte–Doolittle hydropathy scale.",
+    "secondary": "Colour protein residues by helix, strand or coil.",
+}
+COLOR_METRICS = ("plddt", "ddg", "dsasa", "bfactor", "mmpbsa", "rmsf", *STRUCTURE_COLOR_HINTS)
 # What each metric is called, and in what unit, where the panel reports it.
 # Every entry of COLOR_METRICS needs one; a drift test asserts that, because
 # the conditional this replaced mislabelled a B-factor map as buried area the
@@ -575,20 +625,43 @@ METRIC_LABELS = {
     # where a residue contributes.
     "mmpbsa": "End-point energy contribution (kcal/mol)",
     "rmsf": "RMS fluctuation (Å)",
+    "hydrophobicity": "Hydrophobicity",
+    "secondary": "Secondary structure",
 }
 
 
-def color_by_command(model_spec: str, metric: str, scope: str = "interface") -> str:
+def _appearance_groups(kind: str | None, has_interface: bool) -> dict[str, list[tuple[str, str]]]:
+    if kind is None:
+        return {}
+    colours = []
+    if kind == "predicted":
+        colours.append(("pLDDT", "plddt"))
+    elif kind == "experimental":
+        colours.append(("B-factor", "bfactor"))
+    colours.extend((METRIC_LABELS[metric], metric) for metric in STRUCTURE_COLOR_HINTS)
+    groups = {"Residue colour": colours}
+    for heading, presets in grouped_presets().items():
+        choices = [
+            (preset.display_name, preset.slug) for preset in presets
+            if (not preset.confidence_coloring or kind == "predicted")
+            and (not preset.requires_interface or has_interface)
+        ]
+        if choices:
+            groups[heading] = choices
+    return groups
+
+
+def color_by_command(model_spec: str, metric: str, scope: str | None = None) -> str:
     if metric not in COLOR_METRICS:
         raise ValueError(
             f"colour metric must be one of {', '.join(COLOR_METRICS)}: {metric}"
         )
-    if scope not in ("interface", "all"):
+    if scope not in (None, "interface", "all"):
         raise ValueError(f"scope must be interface or all: {scope}")
     command = f"molcompose color by {metric} model {_validated_model_spec(model_spec)}"
-    # Only the interface-scoped metrics take a scope; pLDDT and B-factor are
-    # whole-model by nature and the command rejects the keyword for them.
-    if scope != "interface" and metric in ("ddg",):
+    if (scope == "all" and metric in ("ddg", "rmsf", "mmpbsa")) or (
+        scope == "interface" and metric in STRUCTURE_COLOR_HINTS
+    ):
         command += f" scope {scope}"
     return command
 
@@ -619,16 +692,17 @@ def energy_command(model_spec: str, path, chains: str, solvation: str = "") -> s
     return command
 
 
-def flexibility_command(model_spec: str, path, chains: str) -> str:
-    """`chains` is one per block, ordered — see cmd_flexibility."""
-    return (
-        f"molcompose flexibility {quote_path(path)} chains {chains} "
-        f"model {_validated_model_spec(model_spec)}"
-    )
+def flexibility_command(model_spec: str, path, chains: str | None = None) -> str:
+    command = f"molcompose flexibility {quote_path(path)}"
+    if chains:
+        command += f" chains {chains}"
+    return f"{command} model {_validated_model_spec(model_spec)}"
 
 
-def report_command(path, fmt: str = "") -> str:
+def report_command(path, fmt: str = "", *, model_spec: str | None = None) -> str:
     command = f"molcompose report {quote_path(path)}"
+    if model_spec:
+        command += f" model {_validated_model_spec(model_spec)}"
     if fmt:
         command += f" format {fmt}"
     return command
@@ -643,7 +717,7 @@ def affinity_command(model_spec: str, temperature: float = 25.0) -> str:
 
 def characterise_command(
     model_spec: str, group_a, group_b, distance: float, criterion: str = "heavy",
-    style: bool = True, pae_file: str = "", summary_file: str = "",
+    style: bool = True, pae_file: str = "", summary_file: str = "", predictor: str = "generic",
 ) -> str:
     if criterion not in _CRITERIA:
         raise ValueError(
@@ -659,6 +733,10 @@ def characterise_command(
         command += f" criterion {criterion}"
     if not style:
         command += " style false"
+    if predictor not in PREDICTOR_LABELS:
+        raise ValueError(f"unknown predictor: {predictor}")
+    if predictor != "generic":
+        command += f" predictor {predictor}"
     # A file the user chose by hand travels with the run. Without this the
     # panel found the file, showed it in the table, and then characterised
     # without it — the numbers a user pressed the button to update did not.
@@ -685,7 +763,39 @@ def reset_command(model_spec: str) -> str:
 def _section(text: str) -> QLabel:
     label = QLabel(text.upper())
     label.setObjectName("sectionTitle")
+    label.setWordWrap(True)
     return label
+
+
+def _table_item(text: str, tooltip: str | None = None) -> QTableWidgetItem:
+    item = QTableWidgetItem(text)
+    item.setToolTip(tooltip or text)
+    return item
+
+
+class _PredictionFileTable(QTableWidget):
+    def fit_filename_column(self):
+        if self.rowCount():
+            limit = self.viewport().width() * 3 // 5
+            self.setColumnWidth(0, min(self.sizeHintForColumn(0), limit))
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self.fit_filename_column()
+
+
+def _data_table(headers, max_height: int, table_type=QTableWidget) -> QTableWidget:
+    table = table_type(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    table.setWordWrap(False)
+    table.setMaximumHeight(max_height)
+    table.verticalHeader().hide()
+    table.horizontalHeader().setHighlightSections(False)
+    table.horizontalHeader().setStretchLastSection(True)
+    return table
 
 
 def _hint(text: str) -> QLabel:
@@ -712,6 +822,184 @@ def _short_name(name: str, limit: int = 48) -> str:
     keep = limit - 1
     head = keep // 2
     return f"{name[:head]}…{name[-(keep - head):]}"
+
+
+class _StructureMenuButton(AtomicStructureMenuButton):
+    """Elide only the painted caption. ChimeraX matches menu items by their full text."""
+
+    def __init__(self, session):
+        super().__init__(session)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def minimumSizeHint(self):  # noqa: N802
+        size = super().minimumSizeHint()
+        size.setWidth(min(size.width(), 140))
+        return size
+
+    def paintEvent(self, event):  # noqa: N802
+        from Qt.QtWidgets import QStyle, QStyleOptionButton, QStylePainter
+
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        style = self.style()
+        contents = style.subElementRect(QStyle.SubElement.SE_PushButtonContents, option, self)
+        indicator = style.pixelMetric(QStyle.PixelMetric.PM_MenuButtonIndicator, option, self)
+        option.text = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideMiddle, max(0, contents.width() - indicator)
+        )
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+
+
+class _DockComboBox(QComboBox):
+    """Let the closed field shrink while the popup keeps every choice legible."""
+
+    def minimumSizeHint(self):  # noqa: N802
+        size = super().minimumSizeHint()
+        size.setWidth(min(size.width(), 90))
+        return size
+
+    def showPopup(self):  # noqa: N802
+        metrics = self.fontMetrics()
+        longest = max((metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())),
+                      default=0)
+        self.view().setMinimumWidth(longest + 40)
+        super().showPopup()
+
+    def event(self, event):
+        from Qt.QtCore import QEvent
+
+        if event.type() == QEvent.Type.ToolTip:
+            text = self.currentText()
+            if self.fontMetrics().horizontalAdvance(text) + 36 > self.width():
+                from Qt.QtWidgets import QToolTip
+
+                details = self.toolTip()
+                tip = f"{text}\n{details}" if details else text
+                QToolTip.showText(event.globalPos(), tip, self)
+                return True
+        return super().event(event)
+
+
+class _PanelTabs(QTabWidget):
+    """Keep all four text labels in view on a narrow dock."""
+
+    def resizeEvent(self, event):  # noqa: N802
+        container = self.parentWidget()
+        width = container.width() if container is not None else self.width()
+        compact = width < 440
+        narrow = width < 300
+        if (compact, narrow) == getattr(self, "_density", None):
+            return super().resizeEvent(event)
+        self._density = (compact, narrow)
+        self.setIconSize(QSize(0, 0) if compact else QSize(18, 18))
+        self.tabBar().setStyleSheet(
+            "QTabBar::tab { padding: 8px 2px; margin: 2px 0; font-size: 11px; }" if narrow
+            else "QTabBar::tab { padding: 8px 4px; margin: 2px 1px; }" if compact else ""
+        )
+        if container is not None and container.layout() is not None:
+            margin = 4 if narrow else 10
+            container.layout().setContentsMargins(margin, 10, margin, 10)
+        for index in range(self.count()):
+            page = self.widget(index)
+            for card in page.findChildren(QWidget, "card"):
+                margin = 6 if narrow else 14
+                card.layout().setContentsMargins(margin, 12, margin, 14)
+            page.widget().layout().activate()
+        super().resizeEvent(event)
+
+
+class _WrappingGrid(QLayout):
+    """Keep controls together when they fit, then wrap into equally sized columns."""
+
+    def __init__(self, columns=3, *, compact=False):
+        super().__init__()
+        self._items = []
+        self._columns = columns
+        self._compact = compact
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(6)
+
+    def addItem(self, item):  # noqa: N802 - Qt layout API
+        self._items.append(item)
+        self.invalidate()
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):  # noqa: N802
+        if self.itemAt(index) is None:
+            return None
+        item = self._items.pop(index)
+        self.invalidate()
+        return item
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def sizeHint(self):  # noqa: N802
+        columns = min(self._columns, len(self._items))
+        width = self.minimumSize().width() * columns + self.spacing() * max(0, columns - 1)
+        return QSize(width, self.heightForWidth(width))
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._arrange(width)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._arrange(rect.width(), rect)
+
+    def _arrange(self, width, rect=None):
+        from Qt.QtCore import QRect
+
+        if not self._items:
+            return 0
+        gap = self.spacing()
+        minimum = max(1, max(item.sizeHint().width() for item in self._items))
+        columns = max(1, min(self._columns, len(self._items), (width + gap) // (minimum + gap)))
+        cell = max(1, (width - gap * (columns - 1)) // columns)
+        y = 0
+        for start in range(0, len(self._items), columns):
+            row = self._items[start:start + columns]
+            height = max(item.sizeHint().height() for item in row)
+            if rect is not None:
+                x = rect.x()
+                for item in row:
+                    span = min(cell, item.sizeHint().width()) if self._compact else cell
+                    item.setGeometry(QRect(x, rect.y() + y, span, height))
+                    x += span + gap
+            y += height + gap
+        return y - gap
+
+
+class _BoundedText(QPlainTextEdit):
+    """Selectable plain text that grows to a line limit and then scrolls."""
+
+    def __init__(self, name, accessible_name, max_lines):
+        super().__init__()
+        self._max_lines = max_lines
+        self.setObjectName(name)
+        self.setAccessibleName(accessible_name)
+        self.setReadOnly(True)
+        self.setTabChangesFocus(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
+        self.verticalScrollBar().rangeChanged.connect(self._fit_height)
+
+    def _fit_height(self):
+        lines = min(self._max_lines, max(1, self.document().lineCount()))
+        margins = self.contentsMargins()
+        padding = int(2 * self.document().documentMargin()) + margins.top() + margins.bottom()
+        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + padding + 2)
 
 
 class _ClickableLabel(QLabel):
@@ -762,14 +1050,11 @@ class MolComposeTool(ToolInstance):
         self._contacts_shown = False
         self._interactions_shown = False
         self._spinning = False
+        self._preview_selections = []
         self._table_mode = "none"
         self._last_result = None
-        self._group_a_color = None
-        self._group_b_color = None
         self._pae_path = ""
         self._summary_path = ""
-        self._ddg_loaded = False
-        self._block_colors: dict[str, str] = {}
         # (widget, the caption it was built with), so a tile that gains a
         # qualifier — DockQ's CAPRI class — can drop it again.
         self._tile_captions: dict[str, tuple] = {}
@@ -827,41 +1112,21 @@ class MolComposeTool(ToolInstance):
             except (AttributeError, ValueError):
                 continue
         self._handlers = []
+        self._clear_selection_preview()
         super().delete()
 
     def _on_models_changed(self, _trigger_name=None, _models=None) -> None:
-        """A structure opened or closed, so the tiles may be about nothing.
-
-        They are cleared rather than recomputed: whatever they held described a
-        structure that is no longer the one on screen. `_on_state_changed` then
-        refills whatever the session still knows about the current model, which
-        is how reopening a structure that has already been analysed comes back
-        with its numbers instead of blanks.
-        """
-        if getattr(self, "_preset_combo", None) is None:
-            return
-        self._clear_metrics()
-        self._on_state_changed()
+        if getattr(self, "_preset_combo", None) is not None:
+            self._on_state_changed()
 
     def _on_state_changed(self, _trigger_name=None, _model_id=None) -> None:
-        """Rebuild the parts of the panel that are derived from session state.
-
-        Deliberately narrow. It re-reads what the session knows — is there an
-        interface for this model, what did detection name — and does not touch
-        the results table, the metric tiles or any panel-local flag. Those are
-        filled from a command's return value by the click that ran it, and
-        clearing them here would let a notification arriving mid-click wipe
-        what that click was in the middle of writing.
-        """
+        """Reflect results produced in the panel, at the command line or through MCP."""
         if getattr(self, "_preset_combo", None) is None:
             return
+        self._refresh_lighting_buttons()
         model = self._current_model()
-        if model is None:
-            return
-        has_interface = self._live_interface() is not None
-        self._fill_presets(not experimental_method(model), has_interface)
-        if has_interface:
-            self._enable_interface_views()
+        interface = self._live_interface()
+        self._fill_appearance(self._appearance_kind if model else None, interface is not None)
         self._refresh_block_rows()
         self._refresh_tiles_from_state()
         # A colouring is what draws a key, so whether the key font applies
@@ -871,8 +1136,12 @@ class MolComposeTool(ToolInstance):
 
     # -- command execution -------------------------------------------------
 
-    def _set_status(self, text: str) -> None:
-        self._status.setText(text)
+    def _set_status(self, text: str, *, error: bool = False) -> None:
+        if bool(self._status.property("error")) != error:
+            self._status.setProperty("error", error)
+            self._status.style().unpolish(self._status)
+            self._status.style().polish(self._status)
+        self._status.setPlainText(text)
         self._status.setVisible(bool(text))
 
     def _run_command(self, command: str):
@@ -889,13 +1158,19 @@ class MolComposeTool(ToolInstance):
             self._set_status("")
             return result
         except UserError as error:
-            self._set_status(str(error))
+            self._set_status(str(error), error=True)
             return None
 
-    def _run_quiet(self, command: str) -> None:
+    def _run_quiet(self, command: str) -> bool:
         from chimerax.core.commands import run
+        from chimerax.core.errors import UserError
 
-        run(self.session, command, log=False)
+        try:
+            run(self.session, command, log=False)
+        except UserError as error:
+            self._set_status(str(error), error=True)
+            return False
+        return True
 
     def _current_model(self):
         return self._model_button.value
@@ -903,7 +1178,7 @@ class MolComposeTool(ToolInstance):
     def _current_model_spec(self):
         model = self._current_model()
         if model is None:
-            self._set_status("Open a protein structure first")
+            self._set_status("Open a protein structure first", error=True)
             return None
         return model_ref(model).model_id
 
@@ -944,9 +1219,6 @@ class MolComposeTool(ToolInstance):
                     found = True
             if found:
                 self._tabs.setTabIcon(index, icon)
-        # 18, not 16: beside this tab font a 16 px glyph reads as delicate
-        # rather than as a peer of the label.
-        self._tabs.setIconSize(QSize(18, 18))
 
     def _tab(self):
         """A tab that scrolls on its own.
@@ -986,7 +1258,7 @@ class MolComposeTool(ToolInstance):
     )
 
     def _build_ui(self) -> None:
-        tabs = QTabWidget()
+        tabs = _PanelTabs()
         for builder, (_icon, label) in zip(
             (self._build_compose_tab, self._build_interface_tab,
              self._build_export_tab, self._build_agent_tab),
@@ -997,9 +1269,7 @@ class MolComposeTool(ToolInstance):
         self._apply_tab_icons(tabs.currentIndex())
         tabs.currentChanged.connect(self._apply_tab_icons)
 
-        self._status = QLabel("")
-        self._status.setObjectName("status")
-        self._status.setWordWrap(True)
+        self._status = _BoundedText("status", "MolCompose status", max_lines=3)
         self._status.setVisible(False)
 
         content = QWidget()
@@ -1026,7 +1296,7 @@ class MolComposeTool(ToolInstance):
         tab, layout = self._tab()
 
         structure_card, structure_layout = self._card("Structure")
-        self._model_button = AtomicStructureMenuButton(self.session)
+        self._model_button = _StructureMenuButton(self.session)
         self._model_button.value_changed.connect(self._refresh_chains)
         self._model_summary = _hint("No protein model open")
         structure_layout.addWidget(self._model_button)
@@ -1043,45 +1313,36 @@ class MolComposeTool(ToolInstance):
         self._structure_kind.setWordWrap(True)
         style_layout.addWidget(self._structure_kind)
 
-        self._preset_combo = QComboBox()
-        style_layout.addWidget(_section("Publication preset"))
+        self._appearance_kind = None
+        self._preset_combo = _DockComboBox()
+        style_layout.addWidget(_section("Appearance"))
         style_layout.addWidget(self._preset_combo)
-        apply_button = QPushButton("Apply Style")
-        apply_button.setObjectName("primary")
-        apply_button.clicked.connect(self._on_apply_style)
-        style_layout.addWidget(apply_button)
+        self._apply_style_button = QPushButton("Apply Style")
+        self._apply_style_button.setObjectName("primary")
+        self._apply_style_button.clicked.connect(self._on_apply_style)
+        self._preset_combo.currentIndexChanged.connect(self._refresh_appearance_action)
+        style_layout.addWidget(self._apply_style_button)
 
-        # pLDDT only. ΔΔG and ΔSASA were here too, on the reasoning that all
-        # three are the same operation — paint residues by a per-residue
-        # quantity. But what a user needs in order to reach them differs, and
-        # that is what decides where a control belongs: pLDDT needs only the
-        # file, while ΔSASA needs a detected interface and ΔΔG needs an
-        # interface and an uploaded file. Both of those are Interface-tab
-        # work, and they now live there.
-        style_layout.addWidget(_section("Colour by metric"))
-        metric_row = QHBoxLayout()
-        self._metric_buttons: dict[str, QPushButton] = {}
-        # Two buttons, and exactly one of them is ever live: they read the
-        # same B-factor column and mean opposite things. B-factor was reachable
-        # from the command line but had no control here, which made it a
-        # capability the panel simply did not admit to.
-        for label, metric in (("pLDDT", "plddt"), ("B-factor", "bfactor")):
+        style_layout.addWidget(_section("Lighting"))
+        lighting_row = QHBoxLayout()
+        self._lighting_buttons = {}
+        for label, mode in (("Default", "default"), ("Cel", "cel")):
             button = QPushButton(label)
-            button.setObjectName("tonal")
-            button.setEnabled(False)
-            button.clicked.connect(lambda _checked=False, m=metric: self._on_color_by(m))
-            self._metric_buttons[metric] = button
-            metric_row.addWidget(button)
-        metric_row.addStretch(1)
-        style_layout.addLayout(metric_row)
-        self._metric_hint = _hint("")
-        style_layout.addWidget(self._metric_hint)
+            button.setObjectName("lighting")
+            button.setCheckable(True)
+            button.setToolTip("Restore the scene lighting used before Cel"
+                              if mode == "default" else "Use Cel lighting across the full 3D view")
+            button.clicked.connect(lambda _checked=False, m=mode: self._on_lighting(m))
+            self._lighting_buttons[mode] = button
+            lighting_row.addWidget(button)
+        style_layout.addLayout(lighting_row)
+        self._refresh_lighting_buttons()
 
-        style_layout.addWidget(_section("Chain color override"))
-        color_row = QHBoxLayout()
-        self._chain_color_combo = QComboBox()
-        color_row.addWidget(self._chain_color_combo, 1)
-        pick_button = QPushButton("Pick Color…")
+        style_layout.addWidget(_section("Chain colour"))
+        color_row = _WrappingGrid(columns=2)
+        self._chain_color_combo = _DockComboBox()
+        color_row.addWidget(self._chain_color_combo)
+        pick_button = QPushButton("Choose colour…")
         pick_button.clicked.connect(self._on_pick_chain_color)
         color_row.addWidget(pick_button)
         style_layout.addLayout(color_row)
@@ -1131,7 +1392,7 @@ class MolComposeTool(ToolInstance):
         self._openbook_button.setEnabled(False)
         self._openbook_button.setToolTip(
             "Separate the partners and turn one over, so both binding faces "
-            "show at once. This moves the coordinates — Reset puts them back."
+            "show at once. Use ChimeraX Undo to restore the bound coordinates and camera."
         )
         self._openbook_button.clicked.connect(lambda: self._on_focus("openbook"))
         interface_view_row.addWidget(self._openbook_button)
@@ -1179,8 +1440,7 @@ class MolComposeTool(ToolInstance):
         help_button = QPushButton("MolCompose Help")
         help_button.setObjectName("tonal")
         help_button.setToolTip(
-            "What every tab and button does, and whose published method each "
-            "number comes from"
+            "Open the panel guide for controls, analysis methods and examples."
         )
         help_button.clicked.connect(self._on_show_help)
         view_layout.addWidget(help_button)
@@ -1212,15 +1472,8 @@ class MolComposeTool(ToolInstance):
             )
         )
         sequence_layout.addWidget(_section("Colour by"))
-        self._seqcolor_combo = QComboBox()
-        for label, value in (
-            ("Interface residues", "interface"),
-            ("pLDDT confidence", "plddt"),
-            ("ΔΔG", "ddg"),
-            ("Buried area", "dsasa"),
-            ("B-factor", "bfactor"),
-        ):
-            self._seqcolor_combo.addItem(label, value)
+        self._seqcolor_combo = _DockComboBox()
+        self._seqcolor_combo.setPlaceholderText("No sequence colouring available")
         self._seqcolor_combo.setToolTip(
             "Colours come from the same functions that paint the structure, so "
             "the sequence and the ribbon cannot disagree about what a colour "
@@ -1238,10 +1491,12 @@ class MolComposeTool(ToolInstance):
         # marker, so it ate the ampersand and turned the label into two verbs
         # with a hole between them.)
         show_button = QPushButton("Show in Sequence Viewer")
+        self._seqcolor_show_button = show_button
         show_button.setObjectName("tonal")
         show_button.clicked.connect(self._on_seqcolor_show)
         sequence_layout.addWidget(show_button)
         save_button = QPushButton("Save SCF file…")
+        self._seqcolor_save_button = save_button
         save_button.setToolTip(
             "Keep the colouring as a file — to load in another session, or to "
             "send to someone with the structure."
@@ -1266,7 +1521,7 @@ class MolComposeTool(ToolInstance):
         detect_layout.addWidget(
             _hint(
                 "Pick the chains forming each side (1BRS example: A vs D), or "
-                "scan all pairs and double-click a row. Clicking a chain "
+                "scan all pairs and double-click a row to show its figure. Clicking a chain "
                 "highlights it in 3D."
             )
         )
@@ -1284,13 +1539,13 @@ class MolComposeTool(ToolInstance):
 
         self._cutoff_label = _section("Criterion · cutoff")
         detect_layout.addWidget(self._cutoff_label)
-        control_row = QHBoxLayout()
-        self._criterion_combo = QComboBox()
+        control_row = _WrappingGrid()
+        self._criterion_combo = _DockComboBox()
         self._criterion_combo.addItem("Heavy atoms", "heavy")
         self._criterion_combo.addItem("Cβ–Cβ (Gly: Cα)", "cbeta")
         self._criterion_combo.addItem("VDW overlap", "vdw")
         self._criterion_combo.currentIndexChanged.connect(self._on_criterion_changed)
-        control_row.addWidget(self._criterion_combo, 1)
+        control_row.addWidget(self._criterion_combo)
         self._distance = QDoubleSpinBox()
         self._distance.setRange(2.0, 10.0)
         self._distance.setSingleStep(0.5)
@@ -1299,24 +1554,16 @@ class MolComposeTool(ToolInstance):
         control_row.addWidget(self._distance)
         detect_layout.addLayout(control_row)
 
-        self._auto_analyse = QCheckBox(
-            "Analyse automatically (contacts, buried area, ΔG/Kd, interactions)"
-        )
-        self._auto_analyse.setChecked(True)
-        detect_layout.addWidget(self._auto_analyse)
-
         characterise_button = QPushButton("Characterise Interface")
         characterise_button.setObjectName("primary")
         characterise_button.clicked.connect(self._on_characterise)
         detect_layout.addWidget(characterise_button)
         detect_layout.addWidget(
             _hint(
-                "One pass: interface, typed interactions, buried area, ΔG/Kd, "
-                "hot spots, and confidence where it applies. Your current "
-                "styling is left alone — the figure is made below."
+                "Analyse the interface and show it with the selected interface figure preset."
             )
         )
-        action_row = QHBoxLayout()
+        action_row = _WrappingGrid(columns=2)
         detect_button = QPushButton("Detect Only")
         detect_button.clicked.connect(self._on_detect_interface)
         action_row.addWidget(detect_button)
@@ -1329,59 +1576,45 @@ class MolComposeTool(ToolInstance):
         results_card, results_layout = self._card("Results")
         self._tiles: dict[str, QLabel] = {}
         self._tile_boxes: dict[str, QWidget] = {}
-        grid = QGridLayout()
-        grid.setSpacing(6)
-        # Three by three. The geometry on the top row, the energetics in the
-        # middle, the prediction-confidence scores at the bottom — which used
-        # to share one tile that showed whichever had run last.
-        for index, (key, caption) in enumerate(
-            (
-                # Three groups, in this order on purpose: what the interface
-                # is, then how good it is, then what the model as a whole
-                # looks like. Interface before global, so ipTM sits with ipSAE
-                # rather than beside the pTM it is easily confused with, and
-                # the last row is the three whole-model numbers together.
-                ("contacts", "CONTACTS"),
-                ("residues", "RESIDUES"),
-                ("bsa", "BURIED Å²"),
-                ("dg", "ΔG kcal/mol"),
-                ("kd", "Kd (M)"),
-                # Interface quality. DockQ leads because it is the only one
-                # measured against a known answer rather than predicted.
-                ("dockq", "DOCKQ"),
-                ("pdockq", "pDockQ"),
-                ("pdockq2", "pDockQ2"),
-                ("iptm", "ipTM"),
-                ("ipsae", "ipSAE"),
-                ("lis", "LIS"),
-                ("iplddt", "ipLDDT"),
-                # The whole model, not this interface.
-                ("ptm", "pTM"),
-                ("pae", "mean PAE Å"),
-                ("plddt", "mean pLDDT"),
-            )
+        grid = _WrappingGrid(columns=3)
+        for key, caption in (
+            # Three groups, in this order on purpose: what the interface
+            # is, then how good it is, then what the model as a whole
+            # looks like. Interface before global, so ipTM sits with ipSAE
+            # rather than beside the pTM it is easily confused with, and
+            # the last row is the three whole-model numbers together.
+            ("contacts", "CONTACTS"),
+            ("residues", "RESIDUES"),
+            ("bsa", "BURIED Å²"),
+            ("dg", "ΔG kcal/mol"),
+            ("kd", "Kd (M)"),
+            # Interface quality. DockQ leads because it is the only one
+            # measured against a known answer rather than predicted.
+            ("dockq", "DOCKQ"),
+            ("pdockq", "pDockQ"),
+            ("pdockq2", "pDockQ2"),
+            ("iptm", "ipTM"),
+            ("ipsae", "ipSAE"),
+            ("lis", "LIS"),
+            ("iplddt", "ipLDDT"),
+            # The whole model, not this interface.
+            ("ptm", "pTM"),
+            ("pae", "mean PAE Å"),
+            ("plddt", "mean pLDDT"),
         ):
-            grid.addWidget(self._metric_tile(key, caption), index // 3, index % 3)
+            grid.addWidget(self._metric_tile(key, caption))
         results_layout.addLayout(grid)
 
-        self._chip_row = QHBoxLayout()
+        self._chip_row = _WrappingGrid(columns=6, compact=True)
         self._chip_row.setSpacing(4)
-        self._chip_row.addStretch(1)
         results_layout.addLayout(self._chip_row)
 
         self._interface_result = QLabel("No interface detected yet")
         self._interface_result.setObjectName("metric")
         self._interface_result.setWordWrap(True)
         results_layout.addWidget(self._interface_result)
-        self._results_table = QTableWidget(0, 2)
-        self._results_table.setHorizontalHeaderLabels(["Result", ""])
-        self._results_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._results_table = _data_table(["Result", ""], 150)
         self._results_table.setAlternatingRowColors(True)
-        self._results_table.setMaximumHeight(150)
-        self._results_table.verticalHeader().setVisible(False)
-        header = self._results_table.horizontalHeader()
-        header.setStretchLastSection(True)
-        header.setHighlightSections(False)
         self._results_table.cellDoubleClicked.connect(self._on_table_activated)
         results_layout.addWidget(self._results_table)
         # Buried area, ΔG/Kd, pDockQ and the PAE scores used to have a button
@@ -1411,16 +1644,16 @@ class MolComposeTool(ToolInstance):
         # the DOCKQ tile in the grid above could not be filled from the panel
         # at all. The same shape of gap as the B-factor metric: a capability
         # the UI did not admit to.
+        results_layout.addWidget(_section("Compare with"))
         dockq_row = QHBoxLayout()
-        dockq_row.addWidget(QLabel("Compare with"))
-        self._reference_button = AtomicStructureMenuButton(self.session)
+        self._reference_button = _StructureMenuButton(self.session)
         self._reference_button.setToolTip(
             "The experimental complex to score this model against. DockQ is "
             "reference-based: it says how close a prediction is to a known "
             "answer, which is a different question from whether an interface "
             "is believable on its own."
         )
-        dockq_row.addWidget(self._reference_button, 1)
+        results_layout.addWidget(self._reference_button)
         # A reference is usually a file on disk, not something already open.
         # The chooser lists open models only, so scoring against a structure
         # you have not opened yet meant leaving the panel, opening it by hand,
@@ -1451,21 +1684,11 @@ class MolComposeTool(ToolInstance):
         files_card, files_layout = self._card("Files")
 
         files_layout.addWidget(_section("Prediction confidence"))
-        method_row = QHBoxLayout()
-        self._predictor_combo = QComboBox()
-        for label, value in (
-            ("Detect automatically", "generic"),
-            ("AlphaFold 3", "alphafold3"),
-            ("AlphaFold Server", "alphafold-server"),
-            ("AlphaFold DB", "alphafold-db"),
-            ("AlphaFold 2 Multimer", "af2-multimer"),
-            ("Protenix", "protenix"),
-            ("Boltz / Boltz-2", "boltz"),
-            ("ColabFold", "colabfold"),
-            ("Chai-1", "chai"),
-        ):
+        method_row = _WrappingGrid()
+        self._predictor_combo = _DockComboBox()
+        for value, label in PREDICTOR_LABELS.items():
             self._predictor_combo.addItem(label, value)
-        method_row.addWidget(self._predictor_combo, 1)
+        method_row.addWidget(self._predictor_combo)
         resolve_button = QPushButton("Find files")
         resolve_button.setObjectName("tonal")
         resolve_button.setToolTip(
@@ -1480,20 +1703,16 @@ class MolComposeTool(ToolInstance):
         # differently and the names differ by one character in places, so the
         # failure mode is a plausible number computed from another sample's
         # file — which looks exactly like success.
-        self._file_table = QTableWidget(0, 2)
-        self._file_table.setHorizontalHeaderLabels(["File", "Status"])
-        self._file_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._file_table.setMaximumHeight(88)
-        self._file_table.verticalHeader().setVisible(False)
-        self._file_table.horizontalHeader().setStretchLastSection(True)
-        self._file_table.horizontalHeader().setHighlightSections(False)
+        self._file_table = _data_table(["File", "Status"], 112, _PredictionFileTable)
+        self._file_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self._file_table.cellDoubleClicked.connect(self._on_copy_file_path)
         files_layout.addWidget(self._file_table)
         # Two buttons, because they are two files. "Find files" resolves both,
         # and either can come back missing while the other is found — so an
         # override for only one of them left the other unreachable: a run whose
         # summary is named in a way no predictor uses could report a PAE and no
         # ipTM, with nothing in the panel able to point at the file.
-        choose_row = QHBoxLayout()
+        choose_row = _WrappingGrid()
         pae_button = QPushButton("Choose PAE file…")
         pae_button.setToolTip(
             "Only needed when the PAE file is not beside the model, or is "
@@ -1503,9 +1722,8 @@ class MolComposeTool(ToolInstance):
         choose_row.addWidget(pae_button)
         summary_button = QPushButton("Choose summary file…")
         summary_button.setToolTip(
-            "The file carrying ipTM and pTM, when it is not beside the model "
-            "or is named in a way no supported predictor uses. It is a "
-            "different file from the PAE matrix for every engine but ColabFold."
+            "Choose the confidence summary for the same prediction sample. "
+            "It can supply ipTM or pTM independently of the PAE matrix."
         )
         summary_button.clicked.connect(self._on_choose_summary)
         choose_row.addWidget(summary_button)
@@ -1514,7 +1732,7 @@ class MolComposeTool(ToolInstance):
         files_layout.addWidget(self._pae_label)
 
         files_layout.addWidget(_section("Predicted ΔΔG"))
-        ddg_row = QHBoxLayout()
+        ddg_row = _WrappingGrid()
         load_ddg_button = QPushButton("Load ΔΔG…")
         load_ddg_button.setToolTip(
             "Read predicted binding ΔΔG from an external predictor "
@@ -1537,76 +1755,33 @@ class MolComposeTool(ToolInstance):
         ddg_row.addWidget(self._color_dsasa_button)
         files_layout.addLayout(ddg_row)
 
-        # The same shape one row down, because it is the same job: a
-        # per-residue quantity the user brings with them, then a colouring.
-        # Most people will never have an MD run behind them, but a disabled
-        # row with a tooltip says what it wants; a hidden one says nothing.
-        # Named for where the data comes from rather than for one method,
-        # because it now holds two: an energy decomposition and a fluctuation,
-        # and both arrive from a trajectory the panel never runs.
         files_layout.addWidget(_section("MD analysis"))
-        # Before either button, because it applies to both and because the
-        # failure it prevents is silent for MM/PBSA: a decomposition whose
-        # residue names happen to match loads onto the wrong residues without
-        # complaint. RMSF is refused outright, which is how this was found.
-        # One sentence: the counts that make it concrete (108 deposited, 110
-        # rebuilt) are in the help and in the error anyone actually hits.
-        files_layout.addWidget(
-            _hint(
-                "MD repairs the structure before it runs. Load the repaired "
-                "PDB, or the residues will not line up."
-            )
+        files_layout.addWidget(_hint("Use the structure from the simulation."))
+        md_rows = _WrappingGrid(columns=2)
+        self._import_energy_button = QPushButton("Import residue energies…")
+        self._import_energy_button.setToolTip(
+            "Choose a per-residue MM/GBSA or MM/PBSA energy decomposition "
+            "from gmx_MMPBSA (FINAL_DECOMP_MMPBSA.dat). Negative values are favourable."
         )
-        energy_row = QHBoxLayout()
-        load_energy_button = QPushButton("Load gmx_MMPBSA…")
-        load_energy_button.setToolTip(
-            "Read gmx_MMPBSA's per-residue decomposition "
-            "(FINAL_DECOMP_MMPBSA.dat) — what each residue contributes to "
-            "binding. Asks which of the file's chains is which of the "
-            "structure's, because GROMACS usually renames them."
-        )
-        load_energy_button.clicked.connect(self._on_load_energy)
-        energy_row.addWidget(load_energy_button)
-        self._color_energy_button = QPushButton("Colour by MM/GBSA or MM/PBSA")
+        self._import_energy_button.clicked.connect(self._on_load_energy)
+        self._color_energy_button = QPushButton("Colour by energy")
         self._color_energy_button.setObjectName("tonal")
-        self._color_energy_button.setEnabled(False)
-        self._color_energy_button.setToolTip("Load a decomposition first")
-        self._color_energy_button.clicked.connect(
-            lambda: self._on_color_by("mmpbsa")
+        self._color_energy_button.clicked.connect(lambda: self._on_color_by("mmpbsa"))
+        md_rows.addWidget(self._import_energy_button)
+        md_rows.addWidget(self._color_energy_button)
+
+        self._import_rmsf_button = QPushButton("Import RMSF…")
+        self._import_rmsf_button.setToolTip(
+            "Choose per-residue root-mean-square fluctuations from an OpenMM analysis "
+            "table (CSV/TSV) or a GROMACS XVG file. Values are displayed in Å."
         )
-        energy_row.addWidget(self._color_energy_button)
-        files_layout.addLayout(energy_row)
-        files_layout.addWidget(
-            _hint(
-                "A residue's contribution to binding, negative where it is "
-                "favourable — the opposite sign to ΔΔG. Not the interface's "
-                "ΔG: MM/PBSA totals are not comparable with the predicted ΔG "
-                "above."
-            )
-        )
-        flex_row = QHBoxLayout()
-        load_flex_button = QPushButton("Load RMSF…")
-        load_flex_button.setToolTip(
-            "Read per-residue RMS fluctuation from `gmx rmsf -res` — how much "
-            "each residue moves over the trajectory. Asks which chains the "
-            "file's blocks are, because gmx restarts its numbering at each."
-        )
-        load_flex_button.clicked.connect(self._on_load_flexibility)
-        flex_row.addWidget(load_flex_button)
+        self._import_rmsf_button.clicked.connect(self._on_load_flexibility)
         self._color_rmsf_button = QPushButton("Colour by RMSF")
         self._color_rmsf_button.setObjectName("tonal")
-        self._color_rmsf_button.setEnabled(False)
-        self._color_rmsf_button.setToolTip("Load fluctuations first")
         self._color_rmsf_button.clicked.connect(lambda: self._on_color_by("rmsf"))
-        flex_row.addWidget(self._color_rmsf_button)
-        files_layout.addLayout(flex_row)
-        files_layout.addWidget(
-            _hint(
-                "How much each residue moves, in Å. Not a contribution: a "
-                "residue that moves a lot may be a loop away from the "
-                "interface, and one that barely moves may just be buried."
-            )
-        )
+        md_rows.addWidget(self._import_rmsf_button)
+        md_rows.addWidget(self._color_rmsf_button)
+        files_layout.addLayout(md_rows)
         layout.addWidget(files_card)
 
         # -- Blocks ------------------------------------------------------
@@ -1620,7 +1795,11 @@ class MolComposeTool(ToolInstance):
         )
         self._block_rows: dict[str, dict] = {}
         for kind in BLOCK_KINDS:
-            row = QHBoxLayout()
+            line = QFormLayout()
+            line.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            part = QWidget()
+            row = QHBoxLayout(part)
+            row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(8)
             swatch = QPushButton("")
             swatch.setObjectName("swatch")
@@ -1643,12 +1822,16 @@ class MolComposeTool(ToolInstance):
 
             count = QLabel("—")
             count.setObjectName("blockCount")
-            row.addWidget(count)
+            actions = QWidget()
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(0, 0, 0, 0)
+            action_layout.addWidget(count)
             select = QPushButton("Select")
             select.setObjectName("rowAction")
             select.clicked.connect(lambda _c=False, k=kind: self._on_select_block(k))
-            row.addWidget(select)
-            blocks_layout.addLayout(row)
+            action_layout.addWidget(select)
+            line.addRow(part, actions)
+            blocks_layout.addLayout(line)
             self._block_rows[kind] = {
                 "swatch": swatch, "label": label, "spec": spec,
                 "count": count, "select": select,
@@ -1656,18 +1839,18 @@ class MolComposeTool(ToolInstance):
         layout.addWidget(blocks_card)
 
         figure_card, figure_layout = self._card("Interface figure")
-        self._surface_check = QCheckBox("Semi-transparent interface surface")
+        self._surface_check = QCheckBox("Show interface surface")
         self._surface_check.setToolTip(
             "Adds a faint envelope around both partners. Useful for seeing the "
             "shape of an unfamiliar complex, and it dims every colour beneath "
             "it — the published interface figures do without it."
         )
         figure_layout.addWidget(self._surface_check)
-        swatch_row = QHBoxLayout()
-        self._color_a_button = QPushButton("Group A color")
+        swatch_row = _WrappingGrid(columns=2)
+        self._color_a_button = QPushButton("Group A colour…")
         self._color_a_button.clicked.connect(lambda: self._on_pick_group_color("a"))
         swatch_row.addWidget(self._color_a_button)
-        self._color_b_button = QPushButton("Group B color")
+        self._color_b_button = QPushButton("Group B colour…")
         self._color_b_button.clicked.connect(lambda: self._on_pick_group_color("b"))
         swatch_row.addWidget(self._color_b_button)
         figure_layout.addLayout(swatch_row)
@@ -1681,7 +1864,7 @@ class MolComposeTool(ToolInstance):
         # metric ramp instead of partner colours, so it is a different
         # question rather than another way of drawing this one, and the two
         # group-colour buttons above do not apply to it.
-        self._figure_preset_combo = QComboBox()
+        self._figure_preset_combo = _DockComboBox()
         for preset in grouped_presets().get("Interface", ()):
             if preset.hotspot_emphasis:
                 continue
@@ -1699,21 +1882,11 @@ class MolComposeTool(ToolInstance):
         )
         figure_layout.addWidget(self._figure_preset_combo)
 
-        # The count was a property of the preset and nothing else, so two
-        # panels of one plate could disagree about how many residues are
-        # labelled without anyone choosing that. Off by default here means
-        # "whatever the preset was designed with"; ticking it takes over.
-        #
-        # A section header and a row, like every other control in this panel.
-        # The first version put a bare "Label" checkbox against a full-width
-        # spin box, which lined up with nothing above it, and carried the unit
-        # inside the number as a suffix — " per side" is a phrase, not a unit
-        # like Å or dpi, and it pushed the digit the eye is looking for into
-        # the middle of a wide box.
         figure_layout.addWidget(_section("Residue labels"))
-        label_row = QHBoxLayout()
-        label_row.setSpacing(8)
+        label_row = _WrappingGrid(columns=2, compact=True)
+        label_row.setSpacing(10)
         self._label_override = QCheckBox("Override the preset")
+        self._label_override.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self._label_override.setToolTip(
             "Unticked, each preset labels what it was designed to — two "
             "residues for the binder-loop close-up, three for the near view, "
@@ -1722,27 +1895,35 @@ class MolComposeTool(ToolInstance):
         )
         self._label_override.stateChanged.connect(self._on_label_override)
         label_row.addWidget(self._label_override)
-        label_row.addStretch(1)
+        units = QWidget()
+        unit_row = QHBoxLayout(units)
+        unit_row.setContentsMargins(0, 0, 0, 0)
+        unit_row.setSpacing(6)
         self._label_count = QSpinBox()
         self._label_count.setRange(0, 20)
         self._label_count.setValue(3)
-        self._label_count.setFixedWidth(64)
+        self._label_count.setMinimumWidth(64)
+        self._label_count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._label_count.setAccessibleName("Residue labels per side")
         self._label_count.setEnabled(False)
         self._label_count.setToolTip(
             "Residues per side, ranked by buried area. 0 turns labels off."
         )
-        label_row.addWidget(self._label_count)
+        unit_row.addWidget(self._label_count)
         self._label_unit = _hint("per side")
-        label_row.addWidget(self._label_unit)
+        self._label_unit.setWordWrap(False)
+        self._label_unit.setEnabled(False)
+        unit_row.addWidget(self._label_unit)
+        label_row.addWidget(units)
         figure_layout.addLayout(label_row)
 
-        show_button = QPushButton("Show Interface Figure")
+        self._show_figure_button = show_button = QPushButton("Show Interface Figure")
         show_button.setObjectName("primary")
         show_button.clicked.connect(self._on_show_interface)
         figure_layout.addWidget(show_button)
         # The two interface presets ask different questions of the same
         # geometry: where the interface is, versus which residues carry it.
-        hotspot_button = QPushButton("Hot-spot Figure")
+        self._hotspot_figure_button = hotspot_button = QPushButton("Hot-spot Figure")
         hotspot_button.setObjectName("tonal")
         hotspot_button.setToolTip(
             "Same view, graded by buried area on one scale across both "
@@ -1750,7 +1931,7 @@ class MolComposeTool(ToolInstance):
         )
         hotspot_button.clicked.connect(self._on_hotspot_figure)
         figure_layout.addWidget(hotspot_button)
-        overlay_row = QHBoxLayout()
+        overlay_row = _WrappingGrid(columns=2)
         self._hbonds_button = QPushButton("H-bonds")
         self._hbonds_button.clicked.connect(self._on_toggle_hbonds)
         overlay_row.addWidget(self._hbonds_button)
@@ -1792,6 +1973,8 @@ class MolComposeTool(ToolInstance):
         few characters of the number itself and the tooltip was, in practice,
         undiscoverable.
         """
+        if key in self.PREDICTED_ONLY_TILES and getattr(self, "_confidence_issue", ""):
+            text = self._confidence_issue
         widgets = [self._tiles.get(key), self._tile_boxes.get(key)]
         caption = self._tile_captions.get(key)
         if caption:
@@ -1838,14 +2021,18 @@ class MolComposeTool(ToolInstance):
             f"Predicted models only — this structure is experimental ({method})."
             if method else "Open a predicted structure first."
         )
+        self._confidence_issue = "" if predicted else why
         for key in self.PREDICTED_ONLY_TILES:
             box = self._tile_boxes.get(key)
             if box is None:
                 continue
-            if not predicted:
+            if predicted and box.objectName() == "tileMuted":
+                box.setObjectName("tile")
+                box.setStyleSheet(_PANEL_QSS)
+            elif not predicted:
                 box.setObjectName("tileMuted")
                 box.setStyleSheet(_PANEL_QSS)
-            box.setToolTip("" if predicted else why)
+            self._set_tile_tooltip(key, self._confidence_issue)
         for button in (getattr(self, "_confidence_button", None),
                        getattr(self, "_ipsae_button", None)):
             if button is not None:
@@ -1863,52 +2050,99 @@ class MolComposeTool(ToolInstance):
             self._set_metric(key, prefix + str(value))
 
     def _refresh_tiles_from_state(self) -> None:
-        """Fill the result tiles from what the session already knows.
-
-        The click that runs a command sees its return value; nothing else does.
-        So an interface characterised at the command line — or by an agent
-        through MCP — left this panel showing nine dashes beside a fully
-        analysed structure, which reads as "nothing has been done".
-
-        Only ever sets, never clears. A tile filled by a click whose value is
-        not in session state must survive a notification arriving afterwards,
-        and a metric nobody has computed has to keep reading "—" rather than
-        being invented here.
-        """
+        """Update displayed values and actions for the selected structure and interface."""
         from ..commands import resolve_model, state_for
 
         model = self._current_model()
-        if model is None:
-            return
-        try:
-            resolved = resolve_model(self.session, model)
-        except Exception:  # noqa: BLE001 - a refresh must not raise at the user
-            return
+        if model is not None:
+            try:
+                model = resolve_model(self.session, model)
+            except Exception:  # noqa: BLE001 - may close during a model-change notification
+                model = None
+        ref = model_ref(model) if model is not None else None
+        model_id = ref.model_id if ref else None
+        self._refresh_md_controls(model_id if ref and ref.chains else None)
         state = state_for(self.session)
-        model_id = model_ref(resolved).model_id
-
         interface = state.interfaces.get(model_id)
-        if interface is not None:
+        self._refresh_sequence_sources(state, model_id, interface)
+        params = state.interface_params.get(model_id)
+        self._sync_interface_actions(model, interface, bool(state.ddg.get(model_id)))
+        if interface is not self._last_result:
+            if interface is None:
+                self._results_table.setRowCount(0)
+                self._table_mode = "none"
+                self._interface_result.setText("No interface detected yet")
+            else:
+                self._show_result_counts(interface)
+                if params:
+                    self._restore_interface_inputs(params)
+            self._last_result = interface
+        if interface is None:
+            self._set_metric("contacts", "—")
+            self._set_metric("residues", "—")
+        else:
             self._set_metric("contacts", str(len(interface.contacts)))
-            self._set_metric(
-                "residues", f"{len(interface.group_a)}+{len(interface.group_b)}"
-            )
+            self._set_metric("residues", f"{len(interface.group_a)}+{len(interface.group_b)}")
         stored = state.metrics.get(model_id, {})
+        for key in ("bsa", "dg", "kd", "dockq", "ptm", "iptm", "ipsae", "pdockq2",
+                    "pae", "lis", "pdockq", "plddt", "iplddt"):
+            if stored.get(key) is None and not (key == "iptm" and "iptm_global" in stored):
+                self._set_metric(key, "—")
+                self._set_tile_tooltip(key, "")
+            elif key not in ("ptm", "iptm"):
+                self._set_tile_value(key, stored.get(key))
+        self._show_tm_scores(stored)
         self._describe_dockq(stored)
-        self._describe_interface_definition(state.interface_params.get(model_id))
-        for key in ("bsa", "dg", "kd", "dockq", "ipsae", "pdockq2",
-                    "ptm", "pae", "lis", "pdockq", "plddt", "iplddt"):
-            self._set_tile_value(key, stored.get(key))
-        # ipTM keeps the distinction the two fields carry upstream: a per-pair
-        # value is the interface's, a whole-complex one is marked with a tilde
-        # because it averages over every chain pair in the model.
-        if stored.get("iptm") is not None:
-            self._set_tile_value("iptm", stored["iptm"])
-        elif stored.get("iptm_global") is not None:
-            self._set_tile_value("iptm", stored["iptm_global"], prefix="~")
-        interactions = state.interactions.get(model_id)
-        if interactions:
-            self._set_chips(self._interaction_counts(interactions))
+        self._describe_interface_definition(params)
+        self._set_chips(self._interaction_counts(state.interactions.get(model_id, ())))
+
+    def _restore_interface_inputs(self, params) -> None:
+        chains_a, chains_b, criterion, cutoff = params
+        for widget, chains in ((self._group_a, chains_a), (self._group_b, chains_b)):
+            blocked = widget.blockSignals(True)
+            try:
+                for row in range(widget.count()):
+                    item = widget.item(row)
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
+                    item.setSelected(item.data(Qt.ItemDataRole.UserRole) in chains)
+            finally:
+                widget.blockSignals(blocked)
+        self._sync_group_exclusivity()
+        index = self._criterion_combo.findData(criterion)
+        if index >= 0:
+            self._criterion_combo.setCurrentIndex(index)
+            # A CLI cutoff can lie outside the interactive defaults.
+            self._distance.setRange(min(self._distance.minimum(), cutoff),
+                                    max(self._distance.maximum(), cutoff))
+            self._distance.setValue(cutoff)
+
+    def _sync_interface_actions(self, model, interface, has_ddg: bool) -> None:
+        from ..commands import interface_overlay_groups
+
+        ready = interface is not None and bool(interface.contacts)
+        for button in (self._faceon_button, self._openbook_button, self._color_dsasa_button,
+                       self._show_figure_button, self._hotspot_figure_button,
+                       self._color_a_button, self._color_b_button,
+                       self._hbonds_button, self._contacts_button, self._interactions_button):
+            button.setEnabled(ready)
+        self._color_dsasa_button.setToolTip(
+            "Colour interface residues by how much surface each buries" if ready
+            else "No contacting residues" if interface is not None else "Detect an interface first"
+        )
+        self._color_ddg_button.setEnabled(has_ddg)
+        self._color_ddg_button.setToolTip(
+            "Colour residues by predicted ΔΔG (red = disruptive)"
+            if has_ddg else "Load ΔΔG predictions first"
+        )
+        overlays = interface_overlay_groups(model)
+        self._hbonds_shown = "hbonds" in overlays
+        self._contacts_shown = "contacts" in overlays
+        self._interactions_shown = bool(overlays.keys() - {"hbonds", "contacts"})
+        self._hbonds_button.setText("Hide H-bonds" if self._hbonds_shown else "H-bonds")
+        self._contacts_button.setText("Hide Contacts" if self._contacts_shown else "Contacts")
+        self._interactions_button.setText(
+            "Hide Typed Interactions" if self._interactions_shown else "Show Typed Interactions"
+        )
 
     def _describe_interface_definition(self, params) -> None:
         """Say which interface definition the averaged metrics were taken over."""
@@ -1983,6 +2217,7 @@ class MolComposeTool(ToolInstance):
             item = self._chip_row.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         for kind, count in sorted(counts.items()):
             if not count:
@@ -1998,7 +2233,6 @@ class MolComposeTool(ToolInstance):
             )
             chip.clicked.connect(lambda k=kind: self._on_select_interaction(k))
             self._chip_row.addWidget(chip)
-        self._chip_row.addStretch(1)
 
     def _build_export_tab(self) -> QWidget:
         tab, layout = self._tab()
@@ -2008,8 +2242,8 @@ class MolComposeTool(ToolInstance):
         # ask only for pixels, which left the conversion to the user on every
         # export and produced figures whose print size nobody had decided.
         image_layout.addWidget(_section("Print size"))
-        preset_row = QHBoxLayout()
-        self._print_size_combo = QComboBox()
+        preset_row = _WrappingGrid()
+        self._print_size_combo = _DockComboBox()
         for label, width_mm in (
             ("Single column · 85 mm", COLUMN_MM["single"]),
             ("Double column · 174 mm", COLUMN_MM["double"]),
@@ -2017,8 +2251,8 @@ class MolComposeTool(ToolInstance):
         ):
             self._print_size_combo.addItem(label, width_mm)
         self._print_size_combo.currentIndexChanged.connect(self._on_print_size)
-        preset_row.addWidget(self._print_size_combo, 1)
-        self._dpi_combo = QComboBox()
+        preset_row.addWidget(self._print_size_combo)
+        self._dpi_combo = _DockComboBox()
         for dpi in (300, 600, 1200):
             self._dpi_combo.addItem(f"{dpi} dpi", dpi)
         self._dpi_combo.setCurrentIndex(1)
@@ -2032,30 +2266,36 @@ class MolComposeTool(ToolInstance):
         preset_row.addWidget(self._dpi_combo)
         image_layout.addLayout(preset_row)
 
-        image_layout.addWidget(_section("Size (px)"))
-        size_row = QHBoxLayout()
+        size_heading = QHBoxLayout()
+        size_heading.addWidget(_section("Size (px)"))
+        size_heading.addStretch()
+        aspect_button = QPushButton("Match window")
+        aspect_button.setObjectName("rowAction")
+        aspect_button.setToolTip(
+            "Set the height so the exported aspect ratio matches the graphics window."
+        )
+        aspect_button.clicked.connect(self._on_match_aspect)
+        size_heading.addWidget(aspect_button)
+        image_layout.addLayout(size_heading)
+        size_row = _WrappingGrid(columns=2)
         self._width_spin = QSpinBox()
         self._width_spin.setRange(1, 16384)
         self._width_spin.setValue(2400)
         self._height_spin = QSpinBox()
         self._height_spin.setRange(1, 16384)
         self._height_spin.setValue(1800)
-        size_row.addWidget(self._width_spin)
-        size_row.addWidget(QLabel("×"))
-        size_row.addWidget(self._height_spin)
-        # `view` frames the scene for the window's shape, and `save` renders
-        # a different shape without re-framing it, so an export whose aspect
-        # ratio differs from the window's crops or pads the figure that was
-        # composed on screen. This sets the height that makes them agree.
-        aspect_button = QPushButton("Match window")
-        aspect_button.setObjectName("tonal")
-        aspect_button.setToolTip(
-            "Set the height so the exported aspect ratio matches the "
-            "graphics window. A different ratio re-crops the framing you "
-            "composed on screen."
-        )
-        aspect_button.clicked.connect(self._on_match_aspect)
-        size_row.addWidget(aspect_button)
+        for spin, title in ((self._width_spin, "Width"), (self._height_spin, "Height")):
+            field = QWidget()
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(2)
+            caption = QLabel(title)
+            caption.setObjectName("hint")
+            caption.setBuddy(spin)
+            spin.setAccessibleName(f"{title} in pixels")
+            field_layout.addWidget(caption)
+            field_layout.addWidget(spin)
+            size_row.addWidget(field)
         image_layout.addLayout(size_row)
         self._print_size_hint = _hint("")
         image_layout.addWidget(self._print_size_hint)
@@ -2088,8 +2328,8 @@ class MolComposeTool(ToolInstance):
         self._update_key_font_hint()
 
         self._transparent_check = QCheckBox("Transparent background")
-        self._session_check = QCheckBox("Also save ChimeraX session (.cxs)")
-        self._recipe_check = QCheckBox("Also save the command recipe (.cxc)")
+        self._session_check = QCheckBox("Save session (.cxs)")
+        self._recipe_check = QCheckBox("Save recipe (.cxc)")
         self._recipe_check.setChecked(True)
         self._recipe_check.setToolTip(
             "The commands that produced this figure, written beside it and "
@@ -2105,13 +2345,15 @@ class MolComposeTool(ToolInstance):
         export_button.setObjectName("primary")
         export_button.clicked.connect(self._on_export)
         image_layout.addWidget(export_button)
-        reveal_button = QPushButton("Show Last Export in Finder")
+        reveal_button = QPushButton("Reveal Last Export")
         reveal_button.setObjectName("tonal")
         reveal_button.setEnabled(False)
         reveal_button.clicked.connect(self._on_reveal_export)
         self._reveal_button = reveal_button
         image_layout.addWidget(reveal_button)
         layout.addWidget(image_card)
+        self._width_spin.valueChanged.connect(self._on_pixel_width)
+        self._height_spin.valueChanged.connect(self._update_print_size_hint)
         self._on_print_size()
 
 
@@ -2171,7 +2413,7 @@ class MolComposeTool(ToolInstance):
                 "client is somewhere else."
             )
         )
-        self._bridge_button = QPushButton("Start Agent Bridge")
+        self._bridge_button = QPushButton("Start bridge")
         self._bridge_button.setObjectName("tonal")
         self._bridge_button.clicked.connect(self._on_start_bridge)
         card_layout.addWidget(self._bridge_button)
@@ -2188,12 +2430,7 @@ class MolComposeTool(ToolInstance):
         prompt_layout = QVBoxLayout()
         prompt_layout.setContentsMargins(0, 0, 0, 0)
         prompt_layout.setSpacing(6)
-        self._setup_prompt = QLabel()
-        self._setup_prompt.setObjectName("code")
-        self._setup_prompt.setWordWrap(True)
-        self._setup_prompt.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
+        self._setup_prompt = _BoundedText("code", "External client setup prompt", max_lines=8)
         prompt_layout.addWidget(self._setup_prompt)
         copy_prompt = QPushButton("Copy setup prompt")
         copy_prompt.setObjectName("tonal")
@@ -2207,6 +2444,7 @@ class MolComposeTool(ToolInstance):
         self._bridge_snippet = QLabel()
         snippet = self._bridge_snippet
         snippet.setObjectName("code")
+        snippet.setWordWrap(True)
         snippet.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card_layout.addWidget(snippet)
         # Said in the panel because it is true of the machine, not of the
@@ -2281,9 +2519,7 @@ class MolComposeTool(ToolInstance):
         # What is set up, in one line. The picker and the paths are behind the
         # disclosure below: which binary runs is worth being able to see and
         # change, and worth not being the first thing in the tab.
-        self._agent_status = QLabel("")
-        self._agent_status.setObjectName("agentStatus")
-        self._agent_status.setWordWrap(True)
+        self._agent_status = _BoundedText("agentStatus", "Agent configuration status", max_lines=3)
         chat_layout.addWidget(self._agent_status)
 
         self._agent_setup_toggle = QPushButton("")
@@ -2299,8 +2535,8 @@ class MolComposeTool(ToolInstance):
         self._agent_setup = setup
 
         setup_layout.addWidget(_section("Agent CLI"))
-        agent_row = QHBoxLayout()
-        self._agent_combo = QComboBox()
+        agent_row = _WrappingGrid(columns=2)
+        self._agent_combo = _DockComboBox()
         for agent, resolved in self._agents:
             self._agent_combo.addItem(agent.label, agent.key)
             self._agent_combo.setItemData(
@@ -2312,7 +2548,7 @@ class MolComposeTool(ToolInstance):
         # used to mean the chat box simply never appeared.
         self._agent_combo.addItem(CUSTOM_AGENT.label, CUSTOM_KEY)
         self._agent_combo.currentIndexChanged.connect(self._on_agent_changed)
-        agent_row.addWidget(self._agent_combo, 1)
+        agent_row.addWidget(self._agent_combo)
         refresh_agent = QPushButton("Refresh")
         refresh_agent.setObjectName("tonal")
         refresh_agent.clicked.connect(self._on_refresh_agents)
@@ -2320,7 +2556,7 @@ class MolComposeTool(ToolInstance):
         setup_layout.addLayout(agent_row)
 
         setup_layout.addWidget(_section("Executable"))
-        path_row = QHBoxLayout()
+        path_row = _WrappingGrid(columns=2)
         self._agent_path = QLineEdit()
         self._agent_path.setPlaceholderText("path to the agent executable")
         self._agent_path.setToolTip(
@@ -2328,7 +2564,7 @@ class MolComposeTool(ToolInstance):
             "MolCompose knows; type or browse to any other one."
         )
         self._agent_path.textChanged.connect(self._refresh_agent_status)
-        path_row.addWidget(self._agent_path, 1)
+        path_row.addWidget(self._agent_path)
         browse_button = QPushButton("Browse…")
         browse_button.setObjectName("tonal")
         browse_button.clicked.connect(self._on_browse_agent)
@@ -2348,8 +2584,8 @@ class MolComposeTool(ToolInstance):
         setup_layout.addWidget(self._agent_arguments)
         chat_layout.addWidget(setup)
 
-        self._chat_run_status = QLabel("Ready")
-        self._chat_run_status.setObjectName("agentRunStatus")
+        self._chat_run_status = _BoundedText("agentRunStatus", "Agent run status", max_lines=3)
+        self._chat_run_status.setPlainText("Ready")
         chat_layout.addWidget(self._chat_run_status)
 
         self._chat_log = QPlainTextEdit()
@@ -2366,15 +2602,15 @@ class MolComposeTool(ToolInstance):
         self._chat_log.setMaximumHeight(220)
         chat_layout.addWidget(self._chat_log)
 
-        self._agent_verified = QLabel("")
-        self._agent_verified.setObjectName("agentVerified")
-        self._agent_verified.setWordWrap(True)
+        self._agent_verified = _BoundedText(
+            "agentVerified", "Executed MolCompose commands", max_lines=6
+        )
         self._agent_verified.setVisible(False)
         chat_layout.addWidget(self._agent_verified)
 
-        self._agent_unverified = QLabel("")
-        self._agent_unverified.setObjectName("agentUnverified")
-        self._agent_unverified.setWordWrap(True)
+        self._agent_unverified = _BoundedText(
+            "agentUnverified", "Agent operation warning", max_lines=3
+        )
         self._agent_unverified.setVisible(False)
         chat_layout.addWidget(self._agent_unverified)
 
@@ -2398,11 +2634,11 @@ class MolComposeTool(ToolInstance):
         self._chat_input.setMaximumHeight(64)
         chat_layout.addWidget(self._chat_input)
 
-        send_row = QHBoxLayout()
+        send_row = _WrappingGrid()
         self._chat_send = QPushButton("Send to agent")
         self._chat_send.setObjectName("primary")
         self._chat_send.clicked.connect(self._on_chat_send)
-        send_row.addWidget(self._chat_send, 1)
+        send_row.addWidget(self._chat_send)
         self._chat_stop = QPushButton("Stop")
         self._chat_stop.clicked.connect(self._on_chat_stop)
         self._chat_stop.setEnabled(False)
@@ -2413,26 +2649,16 @@ class MolComposeTool(ToolInstance):
         send_row.addWidget(self._chat_new)
         chat_layout.addLayout(send_row)
 
-        # Two rows of two, each hugging its own text with a stretch after it.
-        # A grid stretched them to half the card's width, and a 14 px radius on
-        # a 260 px bar is not a chip — it is a button with slightly soft
-        # corners, which is what these looked like.
-        for start in (0, 2):
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            for label, prompt in self.CHAT_SUGGESTIONS[start:start + 2]:
-                chip = QPushButton(label)
-                chip.setObjectName("suggest")
-                chip.setToolTip(prompt)
-                chip.setSizePolicy(QSizePolicy.Policy.Maximum,
-                                   QSizePolicy.Policy.Fixed)
-                chip.clicked.connect(
-                    lambda _checked=False, text=prompt:
-                    self._chat_input.setPlainText(text)
-                )
-                row.addWidget(chip)
-            row.addStretch(1)
-            chat_layout.addLayout(row)
+        suggestions = _WrappingGrid(columns=2, compact=True)
+        for label, prompt in self.CHAT_SUGGESTIONS:
+            chip = QPushButton(label)
+            chip.setObjectName("suggest")
+            chip.setToolTip(prompt)
+            chip.clicked.connect(
+                lambda _checked=False, text=prompt: self._chat_input.setPlainText(text)
+            )
+            suggestions.addWidget(chip)
+        chat_layout.addLayout(suggestions)
 
         # The longer prompts the chips are short forms of. Behind a disclosure
         # because they are worth reading once and in the way afterwards — the
@@ -2466,7 +2692,7 @@ class MolComposeTool(ToolInstance):
         # supported CLIs resume their prior session ID so follow-ups retain
         # context. A terminal remains useful when interactive approvals are
         # wanted rather than the panel's narrow MolCompose-only permission.
-        terminal_button = QPushButton("Copy Terminal Command (interactive)")
+        terminal_button = QPushButton("Copy Terminal Command")
         terminal_button.setObjectName("tonal")
         terminal_button.setToolTip(
             "The panel keeps follow-up context across short-lived turns and "
@@ -2488,7 +2714,7 @@ class MolComposeTool(ToolInstance):
         """
         self._agent_setup.setVisible(visible)
         self._agent_setup_toggle.setText(
-            "▾  Hide setup" if visible else "▸  Setup — executable, arguments"
+            "▾  Hide setup" if visible else "▸  Agent setup"
         )
 
     def _set_agent_choice_enabled(self, enabled: bool) -> None:
@@ -2508,10 +2734,10 @@ class MolComposeTool(ToolInstance):
         self._setup_prompt_box.setVisible(visible)
         self._setup_prompt_toggle.setText(
             "▾  Hide setup prompt" if visible
-            else "▸  Setup prompt — hand the setup to an agent"
+            else "▸  Setup prompt"
         )
         if visible:
-            self._setup_prompt.setText(self._setup_prompt_text())
+            self._setup_prompt.setPlainText(self._setup_prompt_text())
 
     def _on_toggle_setup_prompt(self) -> None:
         self._set_setup_prompt_visible(not self._setup_prompt_box.isVisible())
@@ -2569,7 +2795,7 @@ class MolComposeTool(ToolInstance):
     def _set_examples_visible(self, visible: bool) -> None:
         self._examples.setVisible(visible)
         self._examples_toggle.setText(
-            "▾  Hide examples" if visible else "▸  More examples of what to ask"
+            "▾  Hide examples" if visible else "▸  More examples"
         )
 
     def _on_toggle_examples(self) -> None:
@@ -2600,14 +2826,14 @@ class MolComposeTool(ToolInstance):
         self._refresh_bridge_card(port)
         if not executable:
             self._agent_status.setObjectName("agentStatusWarn")
-            self._agent_status.setText(
+            self._agent_status.setPlainText(
                 "No agent CLI found. ChimeraX launched from the Dock does not "
                 "inherit your shell PATH, so an installed one can still be "
                 "invisible here — open Setup and browse to it."
             )
         elif not self._server_executable:
             self._agent_status.setObjectName("agentStatusWarn")
-            self._agent_status.setText(
+            self._agent_status.setPlainText(
                 f"{label} ready, but molcompose-mcp is not on PATH — install it "
                 "with pip so the agent can reach ChimeraX."
             )
@@ -2623,7 +2849,7 @@ class MolComposeTool(ToolInstance):
             detail = ""
             if self._agent_combo.currentData() == CUSTOM_KEY and executable:
                 detail = f" · {Path(executable).name}"
-            self._agent_status.setText(f"{label}{detail} · {bridge}")
+            self._agent_status.setPlainText(f"{label}{detail} · {bridge}")
         # An object name change needs the sheet reapplied to take effect.
         self._agent_status.setStyleSheet(_PANEL_QSS)
 
@@ -2646,12 +2872,12 @@ class MolComposeTool(ToolInstance):
         button = getattr(self, "_bridge_button", None)
         if button is not None:
             if port and getattr(self, "_bridge_started_by_panel", False):
-                button.setText(f"Stop Agent Bridge (port {port})")
+                button.setText(f"Stop bridge (port {port})")
                 button.setEnabled(True)
             else:
                 button.setText(
-                    f"Agent Bridge running on port {port}" if port
-                    else "Start Agent Bridge (port 3000)"
+                    f"Bridge running (port {port})" if port
+                    else "Start bridge (port 3000)"
                 )
                 button.setEnabled(port is None)
         snippet = getattr(self, "_bridge_snippet", None)
@@ -2742,7 +2968,7 @@ class MolComposeTool(ToolInstance):
             if label is not None:
                 label.clear()
                 label.setVisible(False)
-        self._chat_run_status.setText("New conversation")
+        self._chat_run_status.setPlainText("New conversation")
 
     def _record_user_turn(self, prompt: str) -> None:
         """Append rather than replace, so follow-ups remain understandable."""
@@ -2868,7 +3094,8 @@ class MolComposeTool(ToolInstance):
     def _on_copy_terminal_command(self) -> None:
         if not self._bridge_is_running():
             self._append_chat("[starting the agent bridge…]")
-            self._run_quiet("remotecontrol rest start port 3000 json true")
+            if not self._run_quiet("remotecontrol rest start port 3000 json true"):
+                return
             self._bridge_started_by_panel = True
             self._refresh_agent_status()
         try:
@@ -2914,7 +3141,8 @@ class MolComposeTool(ToolInstance):
         if not self._bridge_is_running():
             if self._bridge_start_polls == 0:
                 self._append_chat("[starting the agent bridge…]")
-                self._run_quiet("remotecontrol rest start port 3000 json true")
+                if not self._run_quiet("remotecontrol rest start port 3000 json true"):
+                    return
                 self._bridge_started_by_panel = True
                 self._chat_send.setEnabled(False)
                 self._refresh_agent_status()
@@ -2924,8 +3152,8 @@ class MolComposeTool(ToolInstance):
                 self._chat_send.setEnabled(True)
                 self._refresh_agent_status()
                 self._append_chat(
-                    "[The agent bridge did not become ready. Use Start Agent "
-                    "Bridge above, then try again.]"
+                    "[The agent bridge did not become ready. Choose Start bridge under "
+                    "Use your own client, then try again.]"
                 )
                 return
             from Qt.QtCore import QTimer
@@ -3003,7 +3231,7 @@ class MolComposeTool(ToolInstance):
         self._agent_unverified.clear()
         self._agent_unverified.setVisible(False)
         self._set_chat_details_visible(False)
-        self._chat_run_status.setText(f"Connecting to {agent.label}…")
+        self._chat_run_status.setPlainText(f"Connecting to {agent.label}…")
         self._append_chat_detail(f"[running: {_readable_argv(argv)}]")
         for warning in turn.warnings:
             self._append_chat_detail(f"[note: {warning}]")
@@ -3082,7 +3310,7 @@ class MolComposeTool(ToolInstance):
                 if not getattr(self._active_agent, "final_message_arguments", ()):
                     self._append_chat(chunk)
                 return
-            self._chat_run_status.setText("Analysing…")
+            self._chat_run_status.setPlainText("Analysing…")
             self._agent_stdout_buffer += chunk
             while "\n" in self._agent_stdout_buffer:
                 line, self._agent_stdout_buffer = self._agent_stdout_buffer.split(
@@ -3100,9 +3328,9 @@ class MolComposeTool(ToolInstance):
                 )
             elif event.kind == "final":
                 self._agent_final_messages.append(event.value)
-                self._chat_run_status.setText("Preparing answer…")
+                self._chat_run_status.setPlainText("Preparing answer…")
             elif event.kind == "phase":
-                self._chat_run_status.setText(event.value)
+                self._chat_run_status.setPlainText(event.value)
             elif event.kind == "warning":
                 self._append_chat_detail(f"[protocol warning: {event.value}]")
             else:
@@ -3177,7 +3405,7 @@ class MolComposeTool(ToolInstance):
             )
             unverified = getattr(self, "_agent_unverified", None)
             if unverified is not None:
-                unverified.setText(warning)
+                unverified.setPlainText(warning)
                 unverified.setVisible(True)
             else:
                 self._append_chat(f"\n[{warning}]")
@@ -3186,7 +3414,7 @@ class MolComposeTool(ToolInstance):
         body = "\n".join(f"  {command}" for command in commands)
         verified = getattr(self, "_agent_verified", None)
         if verified is not None:
-            verified.setText(f"{heading}\n{body}")
+            verified.setPlainText(f"{heading}\n{body}")
             verified.setVisible(True)
         else:
             self._append_chat(f"\n[{heading}]")
@@ -3252,7 +3480,7 @@ class MolComposeTool(ToolInstance):
             status = "Could not start Agent · check Run details"
         else:
             status = _agent_run_status(exit_code or 1, len(commands))
-        self._chat_run_status.setText(status)
+        self._chat_run_status.setPlainText(status)
         if state != "succeeded":
             if detail:
                 self._append_chat_detail(f"[{detail}]")
@@ -3279,7 +3507,7 @@ class MolComposeTool(ToolInstance):
         if self._agent_process is not None:
             process = self._agent_process
             terminate_process_tree(int(process.processId()), grace_seconds=0.2)
-            self._chat_run_status.setText("Stopping…")
+            self._chat_run_status.setPlainText("Stopping…")
             self._append_chat_detail("[stopped]")
             self._finish_agent_turn("cancelled", "Stopped by user", 1)
             process.kill()
@@ -3287,26 +3515,39 @@ class MolComposeTool(ToolInstance):
     # -- callbacks ---------------------------------------------------------
 
     def _refresh_chains(self, *_args) -> None:
+        self._clear_selection_preview()
         model = self._current_model()
-        self._group_a.clear()
-        self._group_b.clear()
+        for group in (self._group_a, self._group_b):
+            blocked = group.blockSignals(True)
+            group.clear()
+            group.blockSignals(blocked)
         self._chain_color_combo.clear()
         self._results_table.setRowCount(0)
         self._table_mode = "none"
         self._last_result = None
         self._clear_metrics()
-        self._ddg_loaded = False
+        self._interface_result.setText("No interface detected yet")
+        self._pae_path = ""
+        self._summary_path = ""
+        self._file_table.setRowCount(0)
+        self._pae_label.setText("Not resolved yet")
+        self._pae_label.setToolTip("")
+        self._capability_label.setText("Provenance not checked yet")
+        self._capability_label.setToolTip("")
         if model is None:
             self._model_summary.setText("No protein model open")
             self._interface_structure.setText("No structure selected")
             self._refresh_structure_kind(None)
+            self._refresh_tiles_from_state()
+            self._refresh_block_rows()
+            self._apply_structure_kind_to_metrics(False, "")
             return
         ref = model_ref(model)
         summary = f"{ref.name} ({ref.model_id}) · {len(ref.chains)} protein chains"
-        short = (
-            f"{_short_name(ref.name)} ({ref.model_id}) · "
-            f"{len(ref.chains)} protein chains"
+        name = self._model_summary.fontMetrics().elidedText(
+            _short_name(ref.name), Qt.TextElideMode.ElideMiddle, MINIMUM_PANEL_WIDTH - 80
         )
+        short = f"{name} ({ref.model_id}) · {len(ref.chains)} protein chains"
         self._model_summary.setText(short)
         self._model_summary.setToolTip(summary)
         self._interface_structure.setText(f"Acting on {short}")
@@ -3317,125 +3558,66 @@ class MolComposeTool(ToolInstance):
                 item.setData(Qt.ItemDataRole.UserRole, chain.chain_id)
                 widget.addItem(item)
             self._chain_color_combo.addItem(f"Chain {chain.chain_id}", chain.atomspec)
-        self._pae_path = ""
-        self._summary_path = ""
-        self._pae_label.setText("PAE matrix: found automatically next to the model")
-        self._capability_label.setText("Provenance not checked yet")
         self._refresh_structure_kind(model)
+        self._refresh_tiles_from_state()
 
     def _refresh_structure_kind(self, model) -> None:
-        """Say what kind of structure this is, then offer only what fits it.
-
-        Experimental and predicted structures support disjoint halves of the
-        toolkit, and which one you have is knowable from the file. Offering
-        both regardless put a pLDDT button on crystal structures whose only
-        possible outcome was a refusal, and listed a pLDDT preset that could
-        not be applied.
-        """
+        """Offer appearances and measurements supported by the selected protein."""
+        self._sequence_has_bfactor_range = False
         if model is None:
+            self._appearance_kind = None
             self._structure_kind.setText("Open a structure")
-            self._metric_hint.setText("")
-            self._fill_presets(predicted=False, has_interface=False)
-            for button in self._metric_buttons.values():
-                button.setEnabled(False)
-                button.setToolTip("Open a structure first")
-            self._refresh_metric_buttons(predicted=False, method="")
+            self._fill_appearance(None, has_interface=False)
             return
 
         method = experimental_method(model)
-        kind, detail = _classify_structure(method, plddt_values(model))
-        predicted = kind == "predicted"
-        confidence_issue = detail if kind == "unknown" else ""
-        self._fill_presets(predicted, self._live_interface() is not None)
-        self._structure_kind.setText(detail)
-        self._refresh_metric_buttons(predicted, method or "", confidence_issue)
+        if method:
+            limits = bfactor_limits(model)
+            self._sequence_has_bfactor_range = limits is not None and limits[0] < limits[1]
+        kind, detail = _classify_structure(method, () if method else plddt_values(model))
+        has_protein = any(r.polymer_type == Residue.PT_AMINO for r in model.residues)
+        self._appearance_kind = kind if has_protein else None
+        self._fill_appearance(self._appearance_kind, self._live_interface() is not None)
+        self._structure_kind.setText(detail if has_protein else "No protein residues")
         self._apply_structure_kind_to_metrics(
-            predicted, method or "", confidence_issue
+            kind == "predicted", method or "", detail if kind == "unknown" else ""
         )
         self._refresh_block_rows()
 
-    def _fill_presets(self, predicted: bool, has_interface: bool) -> None:
-        """Rebuild the preset list with only what applies right now.
-
-        Author's decision, 2026-08-16, replacing a version that listed every
-        preset with the inapplicable ones greyed under headings. That kept the
-        list stable but front-loaded it with things you cannot do: a fresh
-        crystal structure showed one usable entry below a heading and a tail
-        of disabled ones, and the whole thing read as broken rather than as
-        gated. Now an entry appears when it can actually be applied — the
-        pLDDT preset once the model is predicted, the interface presets once
-        an interface exists — and a heading appears only when something is
-        under it.
-
-        The selection survives the rebuild when its preset is still listed,
-        so detecting an interface does not silently move the combo off what
-        the user had chosen. Otherwise it lands on the first entry, which by
-        declaration order is Cartoon: the default the author confirmed.
-        """
+    def _fill_appearance(self, kind: str | None, has_interface: bool) -> None:
+        """Keep a valid current choice across refreshes, otherwise select Cartoon."""
         combo = self._preset_combo
         keep = combo.currentData()
         combo.blockSignals(True)
         combo.clear()
-        model = combo.model()
-        for heading, presets in grouped_presets().items():
-            usable = [
-                preset for preset in presets
-                if not (preset.confidence_coloring and not predicted)
-                and not (preset.requires_interface and not has_interface)
-            ]
-            if not usable:
-                continue
+        for heading, choices in _appearance_groups(kind, has_interface).items():
             combo.addItem(f"— {heading.lower()} —")
-            model.item(combo.count() - 1).setEnabled(False)
-            for preset in usable:
-                combo.addItem(preset.display_name, preset.slug)
-        restored = combo.findData(keep) if keep else -1
-        if restored >= 0:
-            combo.setCurrentIndex(restored)
-        else:
-            for index in range(combo.count()):
-                if model.item(index).isEnabled():
-                    combo.setCurrentIndex(index)
-                    break
+            combo.model().item(combo.count() - 1).setEnabled(False)
+            for label, value in choices:
+                combo.addItem(label, value)
+        index = combo.findData(keep) if keep else -1
+        combo.setCurrentIndex(index if index >= 0 else combo.findData("clean-cartoon"))
         combo.blockSignals(False)
+        combo.setEnabled(combo.count() > 0)
+        self._refresh_appearance_action()
 
-    def _refresh_metric_buttons(
-        self, predicted: bool, method: str, confidence_issue: str = ""
-    ) -> None:
-        """The two whole-model metrics; ΔΔG and ΔSASA are Interface-tab work.
-
-        pLDDT and B-factor are mutually exclusive by construction. Both read
-        the B-factor column, and which one it holds depends on where the file
-        came from — so exactly one is live for any given structure, and the
-        disabled one says which kind it wants.
-        """
-        for metric, button in self._metric_buttons.items():
-            if metric == "plddt":
-                enabled = predicted
-                why = confidence_issue or (
-                    f"Predicted models only: this structure's B-factors are "
-                    f"temperature factors ({method})."
-                    if method else "Open a predicted structure first"
-                )
-            elif metric == "bfactor":
-                enabled = bool(method)
-                why = confidence_issue or (
-                    "Experimental structures only: this model's B-factor "
-                    "column holds pLDDT, not temperature factors."
-                    if not method else ""
-                )
-            else:
-                enabled, why = False, ""
-            button.setEnabled(enabled)
-            button.setToolTip("" if enabled else why)
-        self._metric_hint.setText(
-            "Paints residues by a per-residue value instead of by chain. "
-            "ΔΔG and ΔSASA colouring are in the Interface tab, where the data "
-            "they need is loaded."
-            if self._metric_buttons else ""
+    def _refresh_appearance_action(self) -> None:
+        choice = self._preset_combo.currentData()
+        self._apply_style_button.setText(
+            "Apply Colour" if choice in COLOR_METRICS else "Apply Style"
         )
+        self._apply_style_button.setEnabled(bool(choice))
 
     # -- blocks ------------------------------------------------------------
+
+    def _show_tm_scores(self, values: dict) -> None:
+        self._set_tile_value("ptm", values.get("ptm"))
+        if values.get("iptm") is not None:
+            self._set_tile_value("iptm", values["iptm"])
+            self._set_tile_tooltip("iptm", "ipTM for the selected chain pair.")
+        elif values.get("iptm_global") is not None:
+            self._set_tile_value("iptm", values["iptm_global"], prefix="~")
+            self._set_tile_tooltip("iptm", "Whole-complex ipTM reported by the predictor.")
 
     def _show_interface_scores(self, scores: list) -> None:
         """Fill the three confidence tiles from whichever pairs were scored.
@@ -3453,14 +3635,7 @@ class MolComposeTool(ToolInstance):
             value = best.get(field)
             if value is not None:
                 self._set_tile_value(key, value)
-        if best.get("iptm") is not None:
-            self._set_tile_value("iptm", best["iptm"])
-        elif best.get("iptm_global") is not None:
-            self._set_tile_value("iptm", best["iptm_global"], prefix="~")
-            self._tiles["iptm"].setToolTip(
-                "Whole complex — this engine reports no per-chain-pair ipTM, "
-                "so this averages over every chain pair in the model."
-            )
+        self._show_tm_scores(best)
         self._tiles["ipsae"].setToolTip(
             " · ".join(
                 f"{row['chains']}: ipSAE {row['ipsae']:.3f}, "
@@ -3490,11 +3665,11 @@ class MolComposeTool(ToolInstance):
         """
         model = self._current_model()
         if model is None:
-            self._set_status("Open a structure first")
+            self._set_status("Open a structure first", error=True)
             return
         ref = model_ref(model)
         if not ref.chains:
-            self._set_status("This structure has no protein chains")
+            self._set_status("This structure has no protein chains", error=True)
             return
         # The interface partners first when there is an interface, because on
         # a six-chain crystal form the other four are not what you opened this
@@ -3503,7 +3678,8 @@ class MolComposeTool(ToolInstance):
         opened = 0
         for chain in ref.chains:
             if chain.chain_id in wanted:
-                self._run_quiet(f"sequence chain {chain.atomspec}")
+                if not self._run_quiet(f"sequence chain {chain.atomspec}"):
+                    return
                 opened += 1
         self._set_status(f"Opened {opened} sequence viewer(s)")
 
@@ -3583,7 +3759,7 @@ class MolComposeTool(ToolInstance):
 
         model = self._current_model()
         if model is None:
-            self._set_status("Open a structure first")
+            self._set_status("Open a structure first", error=True)
             return
         try:
             resolved = resolve_model(self.session, model)
@@ -3598,15 +3774,28 @@ class MolComposeTool(ToolInstance):
         if not keys:
             self._set_status(f"No {kind.replace('-', ' ')} interactions to select")
             return
-        self._run_quiet(f"select {compact_residue_spec(keys)}")
+        if not self._run_quiet(f"select {compact_residue_spec(keys)}"):
+            return
         self._set_status(
             f"Selected {len(set(keys))} residues in "
             f"{kind.replace('-', ' ')} interactions"
         )
 
-    def _enable_interface_views(self) -> None:
-        for button in (self._faceon_button, self._openbook_button):
-            button.setEnabled(True)
+    def _interface_colors(self) -> dict[str, str]:
+        from ..commands import resolve_model, state_for
+
+        model = self._current_model()
+        if model is None:
+            return {}
+        ref = model_ref(resolve_model(self.session, model))
+        return state_for(self.session).interface_colors.setdefault(ref.model_id, {})
+
+    @staticmethod
+    def _swatch_text_color(color: str) -> str:
+        rgb = (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb)
+        luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return "black" if luminance > 0.179 else "white"
 
     def _refresh_block_rows(self) -> None:
         """Show what detection produced, or reset the rows when it has not run."""
@@ -3618,9 +3807,14 @@ class MolComposeTool(ToolInstance):
             "ifaceA": preset.interface_colors()[0],
             "ifaceB": preset.interface_colors()[1],
         }
+        colors = self._interface_colors()
+        for key, button in (("figure_a", self._color_a_button), ("figure_b", self._color_b_button)):
+            color = colors.get(key)
+            button.setStyleSheet(f"background: {color}; color: {self._swatch_text_color(color)};"
+                                 if color else "")
         for kind, widgets in self._block_rows.items():
             block = found.get(kind)
-            colour = self._block_colors.get(kind) or defaults[kind]
+            colour = colors.get(kind) or defaults[kind]
             widgets["swatch"].setStyleSheet(
                 f"QPushButton#swatch {{ background: {colour}; "
                 f"border: 1px solid #C7CAD4; border-radius: 4px; }}"
@@ -3638,14 +3832,17 @@ class MolComposeTool(ToolInstance):
             )
 
     def _block_spec(self, kind: str) -> str | None:
-        model = self._current_model()
-        if model is None:
-            self._set_status("Open a structure first")
+        from chimerax.core.commands import list_selectors
+
+        if self._current_model() is None:
+            self._set_status("Open a structure first", error=True)
             return None
-        if not self._live_blocks():
-            self._set_status("Detect an interface first")
-            return None
-        return block_name(model_ref(model).model_id, kind)
+        for block in self._live_blocks():
+            if block.kind == kind:
+                # The user can remove a frozen name in ChimeraX after detection.
+                return block.name if block.name in list_selectors() else block.spec
+        self._set_status("Detect an interface with residues on this side first", error=True)
+        return None
 
 
     def _live_blocks(self) -> tuple:
@@ -3672,20 +3869,7 @@ class MolComposeTool(ToolInstance):
         return state_for(self.session).blocks.get(_ref(resolved).model_id, ())
 
     def _live_interface(self):
-        """Whether this model has a detected interface, asked of the session.
-
-        Not `self._last_result`, which is a copy this panel keeps and which
-        only its own detect button ever fills in. Gating on that meant an
-        interface detected from the command line or by the agent left every
-        Interface preset in the Style list disabled — the panel had no idea it
-        existed — and `_refresh_chains` cleared the copy whenever the model
-        combo was rebuilt, so even the panel's own detection stopped counting
-        as soon as anything touched that list.
-
-        Through `resolve_model` for the reason `_live_blocks` documents:
-        ChimeraX reuses model ids, and that is where a cache belonging to a
-        closed structure gets dropped.
-        """
+        """Resolve the selected structure before looking up its detected interface."""
         from ..commands import model_ref as _ref
         from ..commands import resolve_model, state_for
 
@@ -3702,8 +3886,8 @@ class MolComposeTool(ToolInstance):
         name = self._block_spec(kind)
         if name is None:
             return
-        self._run_quiet(f"select {name}")
-        self._set_status(f"Selected {BLOCK_LABELS[kind]}")
+        if self._run_quiet(f"select {name}"):
+            self._set_status(f"Selected {BLOCK_LABELS[kind]}")
 
     def _on_pick_block_color(self, kind: str) -> None:
         name = self._block_spec(kind)
@@ -3713,7 +3897,7 @@ class MolComposeTool(ToolInstance):
         if not colour.isValid():
             return
         value = colour.name()
-        self._block_colors[kind] = value
+        self._interface_colors()[kind] = value
         # Cartoon and atoms both: an interface block is drawn as sticks over a
         # cartoon, and recolouring only one leaves the part two-toned.
         self._run_command(f"color {name} {value} target ac")
@@ -3738,18 +3922,21 @@ class MolComposeTool(ToolInstance):
         """
         model = self._current_model()
         if model is None:
-            self._set_status("Open a structure first")
+            self._set_status("Open a structure first", error=True)
             return
         from ..adapters.model_context import structure_path
         from ..core.prediction import (
+            check_prediction_sample,
             expected_names,
             find_pae_file,
             find_summary_file,
+            prediction_stem,
         )
         from ..core.summary import parse as parse_summary
 
         predictor = self._predictor_combo.currentData()
         path = structure_path(model)
+        stem = prediction_stem(path)
         rows = []
         # A file chosen by hand outranks the search, and the table says which
         # of the two it is looking at. Re-running the search used to silently
@@ -3758,23 +3945,29 @@ class MolComposeTool(ToolInstance):
         chosen_pae = getattr(self, "_pae_path", "")
         chosen_summary = getattr(self, "_summary_path", "")
         pae = chosen_pae or find_pae_file(path, predictor)
-        rows.append(("PAE", Path(pae).name if pae else "not found",
-                     ("chosen by hand" if chosen_pae else "matrix") if pae else
-                     self._missing_status("ipSAE, pDockQ2 and LIS",
-                                          expected_names(path, predictor, "pae"))))
+        if pae:
+            try:
+                check_prediction_sample(stem, pae)
+                status = "chosen by hand" if chosen_pae else "matrix"
+            except ValueError as error:
+                status = str(error)
+        else:
+            status = self._missing_status("ipSAE, pDockQ2 and LIS",
+                                          expected_names(path, predictor, "pae"))
+        rows.append(("PAE", pae, status))
         found = chosen_summary or find_summary_file(path, predictor)
         if found:
             try:
-                report = parse_summary(found, Path(found).stem)
+                report = parse_summary(found, stem, predictor=predictor)
                 status = (
                     f"{report.engine}, per chain pair" if report.has_pairwise
                     else f"{report.engine}, whole complex only"
                 )
                 if chosen_summary:
                     status = f"chosen by hand — {status}"
-            except ValueError as error:
-                status = str(error)[:60]
-            rows.append(("Summary", Path(found).name, status))
+            except (OSError, ValueError) as error:
+                status = str(error)
+            rows.append(("Summary", found, status))
         else:
             # Naming the file it wanted. "not found" on its own reads as a
             # wrong setting, and the usual cause is that the file was never
@@ -3782,21 +3975,34 @@ class MolComposeTool(ToolInstance):
             # its numbers in two and it is the summary that carries ipTM and
             # pTM, so a folder holding only <name>_confidences.json has the PAE
             # and can never have either.
-            rows.append(("Summary", "not found",
+            rows.append(("Summary", None,
                          self._missing_status(
                              "ipTM and pTM",
                              expected_names(path, predictor, "summary"))))
 
         self._file_table.setRowCount(len(rows))
-        for index, (kind, name, status) in enumerate(rows):
-            self._file_table.setItem(index, 0, QTableWidgetItem(f"{kind}  {name}"))
-            self._file_table.setItem(index, 1, QTableWidgetItem(status))
+        for index, (kind, source, status) in enumerate(rows):
+            name = f"{kind}  {Path(source).name if source else 'not found'}"
+            full_path = str(Path(source).absolute()) if source else None
+            tooltip = f"{full_path}\nDouble-click to copy the path." if full_path else status
+            item = _table_item(name, tooltip)
+            item.setData(Qt.ItemDataRole.UserRole, full_path)
+            self._file_table.setItem(index, 0, item)
+            self._file_table.setItem(index, 1, _table_item(status))
         self._file_table.resizeColumnsToContents()
+        self._file_table.fit_filename_column()
+        self._pae_label.setToolTip(str(Path(path).absolute()) if path else "")
         self._pae_label.setText(
-            f"Resolved against {Path(path).name} using "
-            f"{self._predictor_combo.currentText().lower()}."
+            f"Source structure checked using {self._predictor_combo.currentText()}."
             if path else "This structure has no file on disk to look beside."
         )
+
+    def _on_copy_file_path(self, row: int, column: int) -> None:
+        item = self._file_table.item(row, column)
+        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if path:
+            QApplication.clipboard().setText(path)
+            self._set_status(f"Copied path for {Path(path).name}")
 
     def _selected_chains(self, widget) -> list[str]:
         return [item.data(Qt.ItemDataRole.UserRole) for item in widget.selectedItems()]
@@ -3832,7 +4038,9 @@ class MolComposeTool(ToolInstance):
         self._distance.setValue(_CRITERION_DEFAULT_CUTOFF.get(criterion, 4.5))
 
     def _clear_selection_preview(self) -> None:
-        self._run_quiet("select clear")
+        for items in self._preview_selections:
+            items.selected = False
+        self._preview_selections.clear()
 
     def _sync_group_exclusivity(self) -> None:
         """A chain on one side of the interface cannot also be on the other."""
@@ -3851,22 +4059,22 @@ class MolComposeTool(ToolInstance):
 
     def _on_chain_selection_preview(self) -> None:
         self._sync_group_exclusivity()
+        self._clear_selection_preview()
         model = self._current_model()
         if model is None:
             return
-        ref = model_ref(model)
-        chain_specs = {chain.chain_id: chain.atomspec for chain in ref.chains}
-        chosen = {
-            chain_id
-            for widget in (self._group_a, self._group_b)
-            for chain_id in self._selected_chains(widget)
-            if chain_id in chain_specs
-        }
+        chosen = self._selected_chains(self._group_a) + self._selected_chains(self._group_b)
         if chosen:
-            spec = "|".join(chain_specs[chain_id] for chain_id in sorted(chosen))
-            self._run_quiet(f"select {spec}")
-        else:
-            self._run_quiet("select clear")
+            from numpy import isin
+
+            atoms = model.atoms
+            preview = atoms.filter(isin(atoms.chain_ids, chosen))
+            # Remove only the highlights this preview added when it ends.
+            for items in (preview, preview.intra_bonds, preview.intra_pseudobonds):
+                added = items.filter(~items.selected)
+                if len(added):
+                    self._preview_selections.append(added)
+                    added.selected = True
 
     def _on_choose_pae(self) -> None:
         path, _selected = QFileDialog.getOpenFileName(
@@ -3876,9 +4084,7 @@ class MolComposeTool(ToolInstance):
         if not path:
             return
         self._pae_path = path
-        from pathlib import Path as _Path
-
-        self._pae_label.setText(f"PAE: {_Path(path).name}")
+        self._on_resolve_prediction_files()
         self._on_check_capabilities()
 
     def _on_choose_summary(self) -> None:
@@ -3889,10 +4095,8 @@ class MolComposeTool(ToolInstance):
         if not path:
             return
         self._summary_path = path
-        from pathlib import Path as _Path
-
-        self._pae_label.setText(f"Summary: {_Path(path).name}")
         self._on_resolve_prediction_files()
+        self._on_check_capabilities()
 
     def _on_check_capabilities(self) -> None:
         spec = self._current_model_spec()
@@ -3911,13 +4115,12 @@ class MolComposeTool(ToolInstance):
             return
         try:
             if caps.pae_file and not self._pae_path:
-                from pathlib import Path as _Path
-
-                self._pae_label.setText(f"PAE found: {_Path(caps.pae_file).name}")
+                self._pae_label.setText("PAE matrix found.")
+                self._pae_label.setToolTip(str(Path(caps.pae_file).absolute()))
             confidence = [
                 metric
                 for metric in caps.available
-                if metric in ("pLDDT", "ipLDDT", "pDockQ", "ipSAE", "pDockQ2", "LIS")
+                if metric in ("pLDDT", "ipLDDT", "pDockQ", "ipTM", "pTM", "ipSAE", "pDockQ2", "LIS")
             ]
             summary = f"{caps.kind.title()}"
             if caps.detail:
@@ -3927,19 +4130,22 @@ class MolComposeTool(ToolInstance):
                 if confidence
                 else "\nNo confidence metrics apply to this structure."
             )
-            missing = [
-                metric for metric in ("ipSAE", "pDockQ2", "LIS") if metric in caps.unavailable
-            ]
-            if missing and caps.is_predicted:
-                summary += f"\n{', '.join(missing)} need a PAE matrix — choose one above."
+            if caps.is_predicted:
+                reasons = {}
+                for metric in ("ipSAE", "pDockQ2", "LIS", "ipTM", "pTM"):
+                    if metric in caps.unavailable:
+                        reasons.setdefault(caps.unavailable[metric], []).append(metric)
+                for reason, metrics in reasons.items():
+                    summary += f"\n{', '.join(metrics)} unavailable — {reason}"
             self._capability_label.setText(summary)
+            self._capability_label.setToolTip(summary)
         except AttributeError:
             self._capability_label.setText("See the ChimeraX Log for the assessment")
 
     def _on_pick_chain_color(self) -> None:
         atomspec = self._chain_color_combo.currentData()
         if not atomspec:
-            self._set_status("Open a protein structure first")
+            self._set_status("Open a protein structure first", error=True)
             return
         color = QColorDialog.getColor()
         if color is None or not color.isValid():
@@ -3952,44 +4158,39 @@ class MolComposeTool(ToolInstance):
         # the confidence scale standing beside a figure that no longer had any
         # confidence colouring in it.
         self._run_command("key delete")
+        self._update_key_font_hint()
 
     def _on_pick_group_color(self, side: str) -> None:
         color = QColorDialog.getColor()
         if color is None or not color.isValid():
             return
-        hex_color = color.name().upper()
-        button = self._color_a_button if side == "a" else self._color_b_button
-        button.setStyleSheet(f"background: {hex_color}; color: white;")
-        if side == "a":
-            self._group_a_color = hex_color
-        else:
-            self._group_b_color = hex_color
+        self._interface_colors()[f"figure_{side}"] = color.name().upper()
+        self._refresh_block_rows()
 
     # -- results table -----------------------------------------------------
 
     def _set_table_columns(self, headers) -> None:
         self._results_table.setColumnCount(len(headers))
         self._results_table.setHorizontalHeaderLabels(list(headers))
-        self._results_table.resizeColumnsToContents()
-        self._results_table.horizontalHeader().setStretchLastSection(True)
 
     def _populate_interaction_table(self, interactions) -> None:
         self._set_table_columns(["Type", "Residues", "Distance"])
         self._results_table.setRowCount(len(interactions))
         for row, item in enumerate(interactions):
-            kind_item = QTableWidgetItem(item.kind)
+            kind_item = _table_item(item.kind)
             kind_item.setData(
                 Qt.ItemDataRole.UserRole, f"{item.a.atomspec}|{item.b.atomspec}"
             )
             self._results_table.setItem(row, 0, kind_item)
             self._results_table.setItem(
                 row, 1,
-                QTableWidgetItem(
-                    f"{item.a.name}{item.a.chain_id}:{item.a.number} – "
-                    f"{item.b.name}{item.b.chain_id}:{item.b.number}"
+                _table_item(
+                    f"{item.a.name} {item.a.chain_id}:{item.a.number}{item.a.insertion_code} – "
+                    f"{item.b.name} {item.b.chain_id}:{item.b.number}{item.b.insertion_code}"
                 ),
             )
-            self._results_table.setItem(row, 2, QTableWidgetItem(f"{item.distance:.2f} Å"))
+            self._results_table.setItem(row, 2, _table_item(f"{item.distance:.2f} Å"))
+        self._results_table.resizeColumnsToContents()
         self._table_mode = "interactions"
 
     def _populate_residue_table(self, result) -> None:
@@ -3997,20 +4198,24 @@ class MolComposeTool(ToolInstance):
         self._set_table_columns(["Interface residue", "Side"])
         self._results_table.setRowCount(len(rows))
         for row, (side, key) in enumerate(rows):
-            residue_item = QTableWidgetItem(f"{key.name} {key.chain_id}:{key.number}")
+            residue_item = _table_item(
+                f"{key.name} {key.chain_id}:{key.number}{key.insertion_code}"
+            )
             residue_item.setData(Qt.ItemDataRole.UserRole, key.atomspec)
             self._results_table.setItem(row, 0, residue_item)
-            self._results_table.setItem(row, 1, QTableWidgetItem(side))
+            self._results_table.setItem(row, 1, _table_item(side))
+        self._results_table.resizeColumnsToContents()
         self._table_mode = "residues"
 
     def _populate_pairs_table(self, records) -> None:
         self._set_table_columns(["Chain pair", "Contacts"])
         self._results_table.setRowCount(len(records))
         for row, (chain_a, chain_b, result) in enumerate(records):
-            pair_item = QTableWidgetItem(f"{chain_a} – {chain_b}")
+            pair_item = _table_item(f"{chain_a} – {chain_b}")
             pair_item.setData(Qt.ItemDataRole.UserRole, (chain_a, chain_b))
             self._results_table.setItem(row, 0, pair_item)
-            self._results_table.setItem(row, 1, QTableWidgetItem(str(len(result.contacts))))
+            self._results_table.setItem(row, 1, _table_item(str(len(result.contacts))))
+        self._results_table.resizeColumnsToContents()
         self._table_mode = "pairs"
 
     def _on_table_activated(self, row, _column) -> None:
@@ -4022,12 +4227,19 @@ class MolComposeTool(ToolInstance):
             if spec is None:
                 return
             chain_a, chain_b = item.data(Qt.ItemDataRole.UserRole)
-            self._detect(spec, [chain_a], [chain_b])
-            self._on_show_interface()
+            if self._detect(spec, [chain_a], [chain_b]):
+                self._on_show_interface()
         elif self._table_mode in ("residues", "interactions"):
             atomspec = item.data(Qt.ItemDataRole.UserRole)
-            self._run_quiet(f"select {atomspec}")
-            self._run_quiet(f"view {atomspec}")
+            if not atomspec:
+                return
+            if atomspec.startswith("/"):
+                model_id = self._current_model_spec()
+                if model_id is None:
+                    return
+                atomspec = model_id + atomspec
+            if self._run_quiet(f"select {atomspec}"):
+                self._run_quiet(f"view {atomspec}")
 
     def _on_copy_results(self) -> None:
         lines = []
@@ -4052,64 +4264,47 @@ class MolComposeTool(ToolInstance):
             )
             self._populate_residue_table(result)
             self._last_result = result
-            # ΔSASA colouring becomes possible the moment an interface exists.
-            self._color_dsasa_button.setEnabled(True)
-            self._color_dsasa_button.setToolTip(
-                "Colour interface residues by how much surface each buries"
-            )
-            self._enable_interface_views()
-            self._refresh_structure_kind(self._current_model())
-            self._set_metric("contacts", str(len(result.contacts)))
-            self._set_metric(
-                "residues", f"{len(result.group_a)}+{len(result.group_b)}"
-            )
         except (AttributeError, TypeError):
             self._interface_result.setText("See the ChimeraX Log for interface counts")
+
+    def _refresh_lighting_buttons(self) -> None:
+        from ..adapters.lighting import current_scene_lighting
+
+        active = current_scene_lighting(self.session)
+        for mode, button in self._lighting_buttons.items():
+            button.setChecked(mode == active)
+
+    def _on_lighting(self, mode: str) -> None:
+        try:
+            self._run_command(f"molcompose lighting {mode}")
+        finally:
+            self._refresh_lighting_buttons()
 
     def _on_apply_style(self) -> None:
         spec = self._current_model_spec()
         if spec is None:
             return
-        self._run_command(style_command(spec, self._preset_combo.currentData()))
+        choice = self._preset_combo.currentData()
+        if choice in COLOR_METRICS:
+            self._on_color_by(choice)
+        elif choice:
+            self._run_command(style_command(spec, choice))
 
-    def _detect(self, spec, group_a, group_b) -> None:
+    def _detect(self, spec, group_a, group_b) -> bool:
         try:
             command = interface_command(
                 spec, group_a, group_b, self._distance.value(),
                 self._criterion_combo.currentData(),
             )
         except ValueError as error:
-            self._set_status(str(error))
-            return
+            self._set_status(str(error), error=True)
+            return False
         result = self._run_command(command)
         self._clear_selection_preview()
         if result is None:
-            return
+            return False
         self._show_result_counts(result)
-        if self._auto_analyse.isChecked():
-            self._run_standard_analyses(spec)
-
-    def _run_standard_analyses(self, spec: str) -> None:
-        """Everything computable without further input, in one pass."""
-        area = self._run_command(f"molcompose buriedarea model {spec}")
-        if isinstance(area, (int, float)):
-            self._set_tile_value("bsa", area)
-        affinity = self._run_command(affinity_command(spec))
-        if affinity is not None:
-            try:
-                self._set_tile_value("dg", affinity.delta_g)
-                self._set_tile_value("kd", affinity.kd)
-            except AttributeError:
-                pass
-        found = self._run_command(interactions_command(spec))
-        if found:
-            counts: dict[str, int] = {}
-            for item in found:
-                counts[item.kind] = counts.get(item.kind, 0) + 1
-            self._set_chips(counts)
-            self._interactions_shown = True
-            self._interactions_button.setText("Hide Typed Interactions")
-        self._set_status("")
+        return True
 
     def _on_detect_interface(self) -> None:
         spec = self._current_model_spec()
@@ -4118,7 +4313,7 @@ class MolComposeTool(ToolInstance):
         group_a = self._selected_chains(self._group_a)
         group_b = self._selected_chains(self._group_b)
         if not group_a or not group_b:
-            self._set_status("Select chains for both Group A and Group B")
+            self._set_status("Select chains for both Group A and Group B", error=True)
             return
         self._detect(spec, group_a, group_b)
 
@@ -4129,22 +4324,22 @@ class MolComposeTool(ToolInstance):
         group_a = self._selected_chains(self._group_a)
         group_b = self._selected_chains(self._group_b)
         if not group_a or not group_b:
-            self._set_status("Select chains for both Group A and Group B")
+            self._set_status("Select chains for both Group A and Group B", error=True)
             return
+        preset = self._figure_preset_combo.currentData()
+        # The command draws the standard partners preset in the same pass.
+        # Custom presets and label counts are rendered by the figure control.
+        standard_figure = preset == "interface-focus" and not self._label_override.isChecked()
         try:
-            # style false: the numbers, not the look. Characterise used to
-            # restyle the scene as its last step, which threw away whatever
-            # the user had already set up — style elsewhere, characterise
-            # here, and the style was gone. The figure now comes only from
-            # the Interface figure card below, where it is asked for.
             command = characterise_command(
                 spec, group_a, group_b, self._distance.value(),
-                self._criterion_combo.currentData(), style=False,
+                self._criterion_combo.currentData(), style=standard_figure,
                 pae_file=getattr(self, "_pae_path", ""),
                 summary_file=getattr(self, "_summary_path", ""),
+                predictor=self._predictor_combo.currentData(),
             )
         except ValueError as error:
-            self._set_status(str(error))
+            self._set_status(str(error), error=True)
             return
         summary = self._run_command(command)
         self._clear_selection_preview()
@@ -4166,26 +4361,38 @@ class MolComposeTool(ToolInstance):
         # interface". `characterise` ran no PAE step at all until 2026-08-15,
         # so the panel had nowhere to show them and the button that promised
         # everything delivered only the geometry.
-        self._show_interface_scores(summary.get("interface_scores") or [])
+        for key in ("iptm", "ptm"):
+            self._set_metric(key, "—")
+            self._set_tile_tooltip(key, "")
+        self._show_tm_scores(summary.get("confidence") or {})
+        scores = summary.get("interface_scores") or []
+        if scores:
+            self._show_interface_scores(scores)
+        else:
+            for key in ("ipsae", "pdockq2", "lis", "pae"):
+                self._set_metric(key, "—")
+                self._set_tile_tooltip(key, "")
         self._set_chips(summary.get("interactions") or {})
         # Detection defined the four blocks; the rows have to be told.
         self._refresh_block_rows()
-        self._enable_interface_views()
-        self._color_dsasa_button.setEnabled(True)
-        self._color_dsasa_button.setToolTip(
-            "Colour interface residues by how much surface each buries"
-        )
         hotspots = summary.get("hotspots") or []
         if hotspots:
             self._populate_hotspot_table(hotspots)
-        skipped = summary.get("skipped") or {}
-        done = ", ".join(summary.get("steps", []))
+        skipped = dict(summary.get("skipped") or {})
+        steps = list(summary.get("steps", []))
+        if standard_figure:
+            if "figure" in steps:
+                self._apply_interface_figure_options(spec, preset)
+            elif "figure" in skipped:
+                self._set_status(skipped["figure"], error=True)
+        elif self._on_show_interface():
+            steps.append("figure")
+        else:
+            skipped["figure"] = "Could not apply the selected interface preset"
         self._interface_result.setText(
-            f"Characterised: {done}"
+            f"Characterised: {', '.join(steps)}"
             + (f"  ·  skipped: {', '.join(skipped)}" if skipped else "")
         )
-        self._interactions_shown = True
-        self._interactions_button.setText("Hide Typed Interactions")
 
     def _on_all_chain_pairs(self) -> None:
         spec = self._current_model_spec()
@@ -4206,10 +4413,11 @@ class MolComposeTool(ToolInstance):
             )
 
     def _group_specs_from_result(self):
-        if self._last_result is None:
+        interface = self._live_interface()
+        if interface is None:
             return None, None
-        a_spec = compact_residue_spec(self._last_result.group_a)
-        b_spec = compact_residue_spec(self._last_result.group_b)
+        a_spec = compact_residue_spec(interface.group_a)
+        b_spec = compact_residue_spec(interface.group_b)
         return a_spec, b_spec
 
     def _on_label_override(self) -> None:
@@ -4219,22 +4427,26 @@ class MolComposeTool(ToolInstance):
         # as a live statement about a control that is doing nothing.
         self._label_unit.setEnabled(on)
 
-    def _on_show_interface(self) -> None:
+    def _on_show_interface(self) -> bool:
         spec = self._current_model_spec()
         if spec is None:
-            return
+            return False
         slug = self._figure_preset_combo.currentData() or "interface-focus"
         labels = (self._label_count.value()
                   if self._label_override.isChecked() else None)
         result = self._run_command(style_command(spec, slug, labels))
         self._clear_selection_preview()
         if result is None:
-            return
+            return False
+        self._apply_interface_figure_options(spec, slug)
+        return True
+
+    def _apply_interface_figure_options(self, spec: str, slug: str) -> None:
         a_spec, b_spec = self._group_specs_from_result()
-        if a_spec and self._group_a_color:
-            self._run_command(f"color {a_spec} {self._group_a_color}")
-        if b_spec and self._group_b_color:
-            self._run_command(f"color {b_spec} {self._group_b_color}")
+        colors = self._interface_colors()
+        for atomspec, key in ((a_spec, "figure_a"), (b_spec, "figure_b")):
+            if atomspec and key in colors:
+                self._run_command(f"color {atomspec} {colors[key]}")
         # The optional halo. Display state only, like the H-bond and contact
         # overlays, so it stays out of the recipe.
         #
@@ -4252,11 +4464,10 @@ class MolComposeTool(ToolInstance):
         if self._surface_check.isChecked():
             partners = "|".join(part for part in (a_spec, b_spec) if part)
             if partners:
-                self._run_quiet(f"surface {partners}")
-                self._run_quiet(f"color {partners} {SURFACE_COLOR} target s")
-                self._run_quiet(
-                    f"transparency {partners} {SURFACE_TRANSPARENCY} target s"
-                )
+                if self._run_quiet(f"surface {partners}") and self._run_quiet(
+                    f"color {partners} {SURFACE_COLOR} target s"
+                ):
+                    self._run_quiet(f"transparency {partners} {SURFACE_TRANSPARENCY} target s")
         else:
             self._run_quiet(f"hide {spec} surfaces")
 
@@ -4278,29 +4489,13 @@ class MolComposeTool(ToolInstance):
         spec = self._current_model_spec()
         if spec is None:
             return
-        if self._hbonds_shown:
-            self._run_command(hbonds_command(spec, off=True))
-            self._hbonds_shown = False
-            self._hbonds_button.setText("H-bonds")
-        else:
-            result = self._run_command(hbonds_command(spec))
-            if result is not None:
-                self._hbonds_shown = True
-                self._hbonds_button.setText("Hide H-bonds")
+        self._run_command(hbonds_command(spec, off=self._hbonds_shown))
 
     def _on_toggle_contacts(self) -> None:
         spec = self._current_model_spec()
         if spec is None:
             return
-        if self._contacts_shown:
-            self._run_command(contacts_command(spec, off=True))
-            self._contacts_shown = False
-            self._contacts_button.setText("Contacts")
-        else:
-            result = self._run_command(contacts_command(spec))
-            if result is not None:
-                self._contacts_shown = True
-                self._contacts_button.setText("Hide Contacts")
+        self._run_command(contacts_command(spec, off=self._contacts_shown))
 
     def _on_toggle_interactions(self) -> None:
         spec = self._current_model_spec()
@@ -4308,19 +4503,12 @@ class MolComposeTool(ToolInstance):
             return
         if self._interactions_shown:
             self._run_command(interactions_command(spec, off=True))
-            self._interactions_shown = False
-            self._interactions_button.setText("Show Typed Interactions")
             return
         found = self._run_command(interactions_command(spec))
         if found is None:
             return
-        self._interactions_shown = True
-        self._interactions_button.setText("Hide Typed Interactions")
         try:
-            counts: dict[str, int] = {}
-            for item in found:
-                counts[item.kind] = counts.get(item.kind, 0) + 1
-            self._set_chips(counts)
+            counts = self._interaction_counts(found)
             self._interface_result.setText(
                 " · ".join(f"{kind} {count}" for kind, count in sorted(counts.items()))
                 or "No typed interactions found"
@@ -4333,12 +4521,16 @@ class MolComposeTool(ToolInstance):
         """rows: (label, atomspec-or-None, value_text)."""
         self._set_table_columns(headers)
         self._results_table.setRowCount(len(rows))
+        model_id = self._current_model_spec() if rows else None
         for index, (label, atomspec, value) in enumerate(rows):
-            item = QTableWidgetItem(label)
+            if atomspec and atomspec.startswith("/") and model_id:
+                atomspec = model_id + atomspec
+            item = _table_item(label)
             if atomspec:
                 item.setData(Qt.ItemDataRole.UserRole, atomspec)
             self._results_table.setItem(index, 0, item)
-            self._results_table.setItem(index, 1, QTableWidgetItem(value))
+            self._results_table.setItem(index, 1, _table_item(value))
+        self._results_table.resizeColumnsToContents()
         self._table_mode = "residues" if rows and rows[0][1] else "none"
 
     def _on_hotspots(self) -> None:
@@ -4346,7 +4538,11 @@ class MolComposeTool(ToolInstance):
         if spec is None:
             return
         rows = self._run_command(hotspots_command(spec))
+        if rows is None:
+            return
         if not rows:
+            self._populate_value_table(["Interface residue", "Buried area"], [])
+            self._interface_result.setText("No interface residues bury ≥ 10 Å²")
             return
         try:
             self._populate_value_table(
@@ -4375,15 +4571,22 @@ class MolComposeTool(ToolInstance):
         ΔΔG, since a salt bridge contributes electrostatically without burying
         much surface. Read either column alone and that residue is missed.
         """
-        ddg = getattr(self, "_ddg_by_residue", {}) or {}
+        from ..commands import state_for
+        from ..core.ddg import summarize_by_residue
+
+        effects = state_for(self.session).ddg.get(self._current_model_spec(), ())
+        ddg = {key: value for key, _wt, value, _n in summarize_by_residue(effects, "max")}
         rows = []
         for row in hotspots:
             label = row["residue"]
-            value = ddg.get(self._residue_key_from_label(label))
+            location = label.split()[-1]
+            chain, _, number = location.partition(":")
+            # ΔΔG import identifies residues by integer position, without insertion codes.
+            value = ddg.get((chain, int(number))) if number.lstrip("-").isdigit() else None
             rows.append(
                 (
                     label,
-                    None,
+                    f"/{location}",
                     f"{row['buried_area']:.1f} Å²"
                     + (f"   ·   ΔΔG {value:+.2f}" if value is not None else ""),
                 )
@@ -4391,67 +4594,57 @@ class MolComposeTool(ToolInstance):
         header = "Buried area" + ("   ·   ΔΔG max" if ddg else "")
         self._populate_value_table(["Hot-spot residue", header], rows)
 
-    @staticmethod
-    def _residue_key_from_label(label: str):
-        """"ARG A:59" -> ("A", 59); None when the label is not in that form."""
-        try:
-            _name, location = label.split(" ")
-            chain, number = location.split(":")
-            return chain, int("".join(c for c in number if c.isdigit() or c == "-"))
-        except (AttributeError, IndexError, ValueError):
-            return None
+    def _refresh_md_controls(self, model_id: str | None) -> None:
+        from ..commands import state_for
+
+        state = state_for(self.session)
+        self._import_energy_button.setEnabled(model_id is not None)
+        self._import_rmsf_button.setEnabled(model_id is not None)
+        has_energy = bool(state.energies.get(model_id))
+        has_rmsf = bool(state.flexibility.get(model_id))
+        self._color_energy_button.setEnabled(has_energy)
+        self._color_rmsf_button.setEnabled(has_rmsf)
+        method = state.energy_method.get(model_id)
+        energy_label = method if method in ("MM/GBSA", "MM/PBSA") else "Binding energy"
+        self._color_energy_button.setToolTip(
+            f"{energy_label} per residue (kcal/mol). Negative values are favourable."
+            if has_energy else "Import a per-residue energy decomposition first."
+        )
+        self._color_rmsf_button.setToolTip(
+            "Colour the detected interface, or the whole protein, by per-residue RMSF (Å)."
+            if has_rmsf else "Import per-residue RMSF values first."
+        )
 
     def _on_load_flexibility(self) -> None:
         spec = self._current_model_spec()
         if spec is None:
             return
         path, _selected = QFileDialog.getOpenFileName(
-            None, "Load RMS fluctuation", "",
-            "GROMACS xvg (*.xvg);;All files (*)",
+            None, "Import per-residue RMSF", "",
+            "RMSF files (*.csv *.tsv *.xvg);;All files (*)",
         )
         if not path:
             return
-        model = self._current_model()
-        available = ", ".join(
-            sorted({chain.chain_id for chain in getattr(model, "chains", ())})
-        )
-        chains, accepted = QInputDialog.getText(
-            None,
-            "Which chains, in which order?",
-            "`gmx rmsf -res` restarts its numbering at each chain, so name one\n"
-            "chain per block of the file, in the order the selection was\n"
-            f"written.\n\nThis structure has: {available or 'no protein chains'}",
-            text=available.replace(" ", ""),
-        )
-        if not accepted or not chains.strip():
-            return
-        if self._run_command(flexibility_command(spec, path, chains.strip())) is None:
-            # Same move as the decomposition loader: the structure asked about
-            # is the wrong one, and the one the file fits may already be open.
-            if not self._retarget_flexibility(path, chains.strip()):
+        chains = None
+        if Path(path).suffix.lower() not in {".csv", ".tsv"}:
+            model = self._current_model()
+            available = ", ".join(
+                sorted({chain.chain_id for chain in getattr(model, "chains", ())})
+            )
+            chains, accepted = QInputDialog.getText(
+                None,
+                "Which chains, in which order?",
+                "Name one chain per XVG block, in the order the selection was written.\n\n"
+                f"This structure has: {available or 'no protein chains'}",
+                text=available.replace(" ", ""),
+            )
+            chains = chains.strip()
+            if not accepted or not chains:
+                return
+        if self._run_command(flexibility_command(spec, path, chains)) is None:
+            if chains is None or not self._retarget_flexibility(path, chains):
                 return
         self._color_rmsf_button.setEnabled(True)
-        self._color_rmsf_button.setToolTip("Paint each residue by how much it moves")
-
-    def _next_step_after_retarget(self, moved) -> str:
-        """What the user has to do next, when there is something.
-
-        A structure that has just been switched to has not been analysed:
-        its interface residues are its own and nothing has computed them. The
-        values load, and then "Colour by" refuses with a message about
-        detecting an interface — which is correct and arrives at the wrong
-        moment, since the panel has just moved the ground underneath.
-
-        Not detected automatically. The button pressed was a load, and
-        detection is an analysis with its own cutoff and criterion sitting on
-        another tab; running it unasked would put a result on screen the user
-        did not request and might not have configured.
-        """
-        from ..commands import state_for
-
-        if state_for(self.session).interfaces.get(moved.model_id):
-            return ""
-        return " Characterise Interface on it to colour by these values."
 
     def _retarget_flexibility(self, path, chains: str) -> bool:
         """Switch to an open structure whose chains fit this RMSF file.
@@ -4481,7 +4674,6 @@ class MolComposeTool(ToolInstance):
         self._set_status(
             f"Loaded onto {moved.name} ({moved.model_id}), whose chains fit "
             "the file — Current Structure moved with it."
-            + self._next_step_after_retarget(moved)
         )
         return True
 
@@ -4524,7 +4716,6 @@ class MolComposeTool(ToolInstance):
         self._set_status(
             f"Loaded onto {moved.name} ({moved.model_id}), which the file "
             "describes — Current Structure moved with it."
-            + self._next_step_after_retarget(moved)
         )
         return result, moved.model_id
 
@@ -4560,7 +4751,7 @@ class MolComposeTool(ToolInstance):
         if spec is None:
             return
         path, _selected = QFileDialog.getOpenFileName(
-            None, "Load a gmx_MMPBSA decomposition", "",
+            None, "Import per-residue energy decomposition", "",
             "gmx_MMPBSA decomposition (*.dat *.csv);;All files (*)",
         )
         if not path:
@@ -4621,26 +4812,7 @@ class MolComposeTool(ToolInstance):
             if switched is None:
                 return
             loaded, spec = switched
-        self._color_energy_button.setEnabled(True)
-        # Named once it is known. `gmx_MMPBSA` writes the same file name for
-        # both models, so before a load the panel cannot say which method this
-        # will be; after one it can, and saying "MM/PBSA" for a Generalized
-        # Born run names the method that was not used.
-        method = "MM/GBSA" if solvation == "gb" else (
-            "MM/PBSA" if solvation == "pb" else "MM/GBSA or MM/PBSA"
-        )
-        if not solvation:
-            from ..core.mmpbsa import solvation_models
-
-            models = solvation_models(path)
-            if len(models) == 1:
-                method = (
-                    "MM/GBSA" if models[0].lower().startswith("g") else "MM/PBSA"
-                )
-        self._color_energy_button.setText(f"Colour by {method}")
-        self._color_energy_button.setToolTip(
-            "Paint each residue by its contribution to binding"
-        )
+        self._refresh_md_controls(spec)
 
     def _on_load_ddg(self) -> None:
         spec = self._current_model_spec()
@@ -4671,22 +4843,10 @@ class MolComposeTool(ToolInstance):
                 ],
             )
             self._interface_result.setText(
-                f"{len(rows)} interface residues with predicted ΔΔG — "
+                f"{len(rows)} residues with predicted ΔΔG — "
                 f"most disruptive: {rows[0][1]} {rows[0][0][0]}:{rows[0][0][1]} "
                 f"({rows[0][2]:+.2f} kcal/mol)"
             )
-            self._color_ddg_button.setEnabled(True)
-            self._color_ddg_button.setToolTip(
-                "Colour interface residues by predicted ΔΔG "
-                "(diverging scale, red = disruptive)"
-            )
-            self._ddg_loaded = True
-            self._refresh_structure_kind(self._current_model())
-            # Kept so the hot-spot table can show buried area and ΔΔG together.
-            self._ddg_by_residue = {
-                (chain, number): value
-                for (chain, number), _wt, value, _count in rows
-            }
         except (AttributeError, IndexError, TypeError):
             self._interface_result.setText("See the ChimeraX Log for ΔΔG values")
 
@@ -4694,8 +4854,17 @@ class MolComposeTool(ToolInstance):
         spec = self._current_model_spec()
         if spec is None:
             return
-        result = self._run_command(color_by_command(spec, metric))
+        scope = None
+        if metric in ("rmsf", "mmpbsa", "ddg") and self._live_interface() is None:
+            scope = "all"
+        result = self._run_command(color_by_command(spec, metric, scope))
         if result is None:
+            return
+        if metric in STRUCTURE_COLOR_HINTS:
+            message = f"{METRIC_LABELS[metric]} · {spec} · {result['colored_residues']} coloured"
+            if result["no_data"]:
+                message += f" · {result['no_data']} without a value (grey)"
+            self._set_status(message)
             return
         # The metrics do not return the same thing. ΔΔG and ΔSASA hand back a
         # ColorScale built from the data, B-factor a BFactorRange, and pLDDT a
@@ -4710,10 +4879,10 @@ class MolComposeTool(ToolInstance):
         # map as buried area — after the same branch had already raised
         # AttributeError for the same reason when pLDDT was added.
         if metric == "plddt":
-            self._interface_result.setText(
-                f"Coloured by pLDDT — mean {result.normalized_mean:.1f} on the "
-                f"{result.scale} scale (see the Log for the colour key)"
-            )
+            self._set_status(f"pLDDT · {spec} · mean {result.normalized_mean:.1f} / 100")
+            return
+        if metric == "bfactor":
+            self._set_status(f"B-factor · {spec} · {result.low:.2f}–{result.high:.2f} Å²")
             return
         label = METRIC_LABELS.get(metric, metric)
         self._interface_result.setText(
@@ -4735,7 +4904,7 @@ class MolComposeTool(ToolInstance):
         opened = [model for model in self.session.models.list()
                   if id(model) not in before and hasattr(model, "chains")]
         if not opened:
-            self._set_status(f"nothing openable in {Path(path).name}")
+            self._set_status(f"nothing openable in {Path(path).name}", error=True)
             return
         # Point the chooser at what was just opened, so the next click scores
         # against it rather than against whatever was selected before.
@@ -4748,11 +4917,11 @@ class MolComposeTool(ToolInstance):
             return
         reference = self._reference_button.value
         if reference is None:
-            self._set_status("Open a reference complex and select it above")
+            self._set_status("Open a reference complex and select it above", error=True)
             return
         reference_spec = model_ref(reference).model_id
         if reference_spec == spec:
-            self._set_status("The reference must be a different structure")
+            self._set_status("The reference must be a different structure", error=True)
             return
         result = self._run_command(dockq_command(spec, reference_spec))
         if result is None:
@@ -4782,13 +4951,16 @@ class MolComposeTool(ToolInstance):
         spec = self._current_model_spec()
         if spec is None:
             return
-        path, _selected = QFileDialog.getSaveFileName(
+        path, selected = QFileDialog.getSaveFileName(
             None, "Write interface report", "interface-report.md",
             "Markdown (*.md);;JSON (*.json);;CSV (*.csv)",
         )
         if not path:
             return
-        written = self._run_command(report_command(path))
+        fmt = "" if Path(path).suffix else {
+            "JSON (*.json)": "json", "CSV (*.csv)": "csv",
+        }.get(selected, "md")
+        written = self._run_command(report_command(path, fmt, model_spec=spec))
         if written is not None:
             self._set_status(f"Report written to {written}")
 
@@ -4858,10 +5030,7 @@ class MolComposeTool(ToolInstance):
                 self._spin_button.setText("⏸ Stop")
 
     def _on_fit_view(self) -> None:
-        spec = self._current_model_spec()
-        if spec is None:
-            return
-        self._run_command(focus_command(spec, "interface"))
+        self._on_focus("model")
 
     def _on_start_bridge(self) -> None:
         if (
@@ -4887,6 +5056,13 @@ class MolComposeTool(ToolInstance):
             ratio = self._height_spin.value() / max(1, self._width_spin.value())
             self._width_spin.setValue(width)
             self._height_spin.setValue(max(1, round(width * ratio)))
+        self._update_print_size_hint()
+        self._update_key_font_hint()
+
+    def _on_pixel_width(self, width: int) -> None:
+        width_mm = self._print_size_combo.currentData()
+        if width_mm and width != pixels_for(width_mm, self._dpi_combo.currentData()):
+            self._print_size_combo.setCurrentIndex(self._print_size_combo.findData(0.0))
         self._update_print_size_hint()
 
     def _update_print_size_hint(self) -> None:
@@ -4932,8 +5108,13 @@ class MolComposeTool(ToolInstance):
         overwrote the first or made the user invent a name at the moment they
         were thinking about something else.
         """
+        from ..commands import state_for
+
         stem = self._structure_stem()
-        preset = self._preset_combo.currentData()
+        model = self._current_model()
+        preset = None
+        if model is not None:
+            preset = state_for(self.session).appearance.get(model_ref(model).model_id)
         return f"{stem}_{preset}.png" if preset else f"{stem}.png"
 
     def _on_export(self) -> None:
@@ -4947,28 +5128,34 @@ class MolComposeTool(ToolInstance):
         spec = self._current_model_spec()
         if spec is None:
             return
-        path, _selected_filter = QFileDialog.getSaveFileName(
+        path, selected_filter = QFileDialog.getSaveFileName(
             None,
             "Export image",
             self._suggested_filename(),
             "PNG images (*.png);;TIFF images (*.tif *.tiff)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not path:
             return
-        from pathlib import Path
-
         target = Path(path)
-        overwrite = False
-        if target.exists():
+        if not target.suffix:
+            target = target.with_suffix(".tif" if selected_filter.startswith("TIFF") else ".png")
+        try:
+            options = ExportOptions(target, save_session=self._session_check.isChecked(),
+                                    save_recipe=self._recipe_check.isChecked())
+        except ValueError as error:
+            self._set_status(str(error), error=True)
+            return
+        existing = [output for output, _ in options.output_targets if output.exists()]
+        if existing:
             answer = QMessageBox.question(
                 None,
-                "Overwrite existing file?",
-                f"{target} already exists. Overwrite it?",
+                "Replace existing files?",
+                "Replace the following files?\n\n" + "\n".join(map(str, existing)),
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-            overwrite = True
-        self.export_to(target, overwrite=overwrite)
+        self.export_to(target, overwrite=bool(existing))
 
     def export_to(self, target, *, overwrite: bool = False):
         """Export to `target` with the card's current settings.
@@ -4982,6 +5169,8 @@ class MolComposeTool(ToolInstance):
             # A spinning model would be photographed mid-rotation, and the
             # exported frame would not be the one composed on screen.
             self._on_toggle_rotation()
+        self._update_key_font_hint()
+        key_font = self._key_font_spin.value() if self._key_font_spin.isEnabled() else None
         result = self._run_command(
             export_command(
                 target,
@@ -4993,8 +5182,7 @@ class MolComposeTool(ToolInstance):
                 overwrite,
                 self._dpi_combo.currentData() or 300,
                 self._recipe_check.isChecked(),
-                (None if self._key_font_spin.value() == DEFAULT_KEY_FONT
-                 else self._key_font_spin.value()),
+                key_font if key_font != DEFAULT_KEY_FONT else None,
             )
         )
         if result is not None:
@@ -5002,14 +5190,38 @@ class MolComposeTool(ToolInstance):
             self._reveal_button.setEnabled(True)
         return result
 
+    def _refresh_sequence_sources(self, state, model_id, interface) -> None:
+        ready = interface is not None and bool(interface.contacts)
+        kind = self._appearance_kind
+        energy_method = state.energy_method.get(model_id) or "Binding energy"
+        choices = (
+            ("Interface residues", "interface", ready),
+            ("pLDDT confidence", "plddt", kind == "predicted"),
+            ("B-factor", "bfactor", kind == "experimental" and self._sequence_has_bfactor_range),
+            ("Buried area", "dsasa", ready and model_id in state.interface_params),
+            ("ΔΔG", "ddg", state.ddg.get(model_id)),
+            (f"{energy_method} contribution", "mmpbsa", state.energies.get(model_id)),
+            ("RMSF", "rmsf", state.flexibility.get(model_id)),
+        )
+        combo = self._seqcolor_combo
+        previous = combo.currentData()
+        combo.clear()
+        for label, value, available in choices:
+            if model_id and available:
+                combo.addItem(label, value)
+        if combo.count():
+            combo.setCurrentIndex(max(0, combo.findData(previous)) if previous else 0)
+        for widget in (combo, self._seqcolor_show_button, self._seqcolor_save_button):
+            widget.setEnabled(combo.count() > 0)
+
     def _on_seqcolor_show(self) -> None:
         """Write somewhere temporary and open the viewer — no dialog."""
         import tempfile
 
         spec = self._current_model_spec()
-        if spec is None:
+        source = self._seqcolor_combo.currentData()
+        if spec is None or not source:
             return
-        source = self._seqcolor_combo.currentData() or "interface"
         # Named for the structure and what it shows. Deriving it from the
         # image filename dragged in the current *style* preset —
         # "1brs_clean-cartoon_interface.scf" — which has nothing to do with a
@@ -5019,9 +5231,9 @@ class MolComposeTool(ToolInstance):
 
     def _on_seqcolor(self) -> None:
         spec = self._current_model_spec()
-        if spec is None:
+        source = self._seqcolor_combo.currentData()
+        if spec is None or not source:
             return
-        source = self._seqcolor_combo.currentData() or "interface"
         path, _selected = QFileDialog.getSaveFileName(
             None, "Save sequence colouring",
             f"{self._structure_stem()}_{source}.scf",
@@ -5049,15 +5261,5 @@ class MolComposeTool(ToolInstance):
         if spec is None:
             return
         self._run_command(reset_command(spec))
-        self._hbonds_shown = False
-        self._hbonds_button.setText("H-bonds")
-        self._contacts_shown = False
-        self._contacts_button.setText("Contacts")
-        self._interactions_shown = False
-        self._interactions_button.setText("Show Typed Interactions")
         if self._spinning:
             self._on_toggle_rotation()
-        self._group_a_color = None
-        self._group_b_color = None
-        self._color_a_button.setStyleSheet("")
-        self._color_b_button.setStyleSheet("")

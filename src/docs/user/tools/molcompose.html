@@ -2,58 +2,89 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MolCompose</title>
+<title>MolCompose panel guide</title>
 </head>
 <body>
-<h1>MolCompose tool</h1>
+<h1>MolCompose panel guide</h1>
 
 <p>MolCompose is a dockable side panel (menu: <b>Tools &rarr; Structure Analysis &rarr;
 MolCompose</b>) for analysing protein&ndash;protein interfaces and composing
 reproducible, publication-oriented figures of them. Open structures first with
 native ChimeraX functionality (<code>open 1brs</code> or
-File&nbsp;&rarr;&nbsp;Open); MolCompose never opens files itself and never
-changes coordinates, residue numbering, chain IDs, or source files.</p>
+File&nbsp;&rarr;&nbsp;Open), then choose the model in the Structure card.</p>
 
-<p>Every button runs a canonical
-<a href="../commands/molcompose.html">molcompose command</a> that is recorded
-in the ChimeraX Log, so any figure can be reproduced from the Log alone.</p>
+<p>Open this guide from <b>MolCompose Help</b> on the <b>Compose</b> tab.
+For command syntax, options and examples, open the
+<a href="../commands/molcompose.html">MolCompose command reference</a>
+or enter <code>help molcompose</code> in ChimeraX. The Log records analysis
+and styling commands. Export can save the command recipe or the composed
+session alongside the figure.</p>
+
+<h2 id="supported-inputs">Supported prediction and simulation results</h2>
+<p><strong>Mol-1, OpenDDE and ESMFold2.</strong> Open the predicted complex in
+ChimeraX. Under <b>Interface</b> &rarr; <b>Files</b>, select the predictor and
+click <b>Find files</b>. Mol-1 and OpenDDE use Protenix-style confidence files.
+For FoldInterface exports, choose the predictor that produced the sample;
+ESMFold2 Fast and Full share one menu entry. Keep the structure, confidence
+summary and any PAE matrix from the same sample together. A summary can
+supply pTM and ipTM on its own; ipSAE, pDockQ2 and LIS need a matching PAE
+matrix. See the <a href="../commands/molcompose.html#prediction-files">file names and examples</a>.</p>
+<p>The same file picker supports AlphaFold 3, AlphaFold Server, AlphaFold DB,
+AlphaFold 2 Multimer, Boltz / Boltz-2, Chai-1, ColabFold and Protenix.
+Choose <em>Detect automatically</em> to find companions by filename.</p>
+<p><strong>OpenMM and GROMACS.</strong> Open the structure used for the
+simulation. Under <b>Interface</b> &rarr; <b>Files</b> &rarr; <b>MD analysis</b>,
+use <b>Import RMSF&hellip;</b> for an existing per-residue OpenMM analysis
+table (CSV or TSV) or a GROMACS RMSF file (XVG). Then select
+<b>Colour by RMSF</b>. The <a href="../commands/molcompose.html#flexibility">RMSF
+file format</a> gives the required columns and units. For binding-energy
+contributions from gmx_MMPBSA, use <b>Import residue energies&hellip;</b>.</p>
 
 <h2>Tabs</h2>
 
 <p>The panel has four tabs: <b>Compose</b>, <b>Interface</b>, <b>Export</b> and
-<b>Agent</b>.</p>
+<b>Agent</b>. Narrowing the dock stacks controls vertically. Scroll within a
+wide result table to reach its remaining columns.</p>
 
-<p><img src="molcompose-panel.png" alt="The four tabs of the MolCompose panel"
-style="max-width: 100%; border: 1px solid #ddd;"></p>
-<p style="color: #666; font-size: 90%;">The top of each tab, on a designed
-binder and its predicted complex: the chain lists, counts and metrics shown are
-the ones those structures produce, and the Agent tab is one turn that ran. Each
-tab scrolls past what is visible here.</p>
+<p><img src="molcompose-panel.png" width="692" alt="The four tabs of the MolCompose panel"
+style="max-width: 100%; height: auto; border: 1px solid #ddd;"></p>
+<p style="color: #666; font-size: 90%;">The four tabs in ChimeraX 1.12 with
+the Der f 7&ndash;binder2 example open. Compose shows Cel lighting, Interface
+shows the A&ndash;B results, and Export and Agent show their controls.</p>
 
 <h3>Compose</h3>
 <ul>
 <li><b>Structure</b> &mdash; selects among open atomic models and shows the
 model name, ID, and protein-chain count. The selector follows models opened
 and closed natively.</li>
-<li><b>Style</b> &mdash; a publication preset, applied with <b>Apply Style</b>.
-Presets come in two groups: whole-structure ones (<i>Cartoon</i>, <i>Cartoon
-(chain colours)</i>, <i>Cartoon (pLDDT confidence)</i>, <i>Surface (chain
-colours)</i>&hellip;) and interface ones (<i>Interface (partners)</i>,
-<i>Interface close-up</i>, <i>Interface (epitope on surface)</i>&hellip;),
-which need a detected interface. The same card colours residues by a
-per-residue metric &mdash; <b>pLDDT</b> or <b>B-factor</b> &mdash; and
-overrides a single chain's colour.</li>
+<li><b>Style</b> &mdash; choose a whole-structure or interface preset from the
+menu and click <b>Apply Style</b>. To keep the current representation and
+change its colours, choose a residue colour from the same menu and click
+<b>Apply Colour</b>. Hydrophobicity maps the Kyte&ndash;Doolittle scale from
+teal to brown. Secondary structure uses rose for helix, gold for
+&beta;-strand and pale blue for coil. pLDDT and B-factor depend on the
+structure's provenance. Under <b>Lighting</b>, <b>Cel</b> adds four bands of
+light and dark outlines. <b>Default</b> restores the previous lighting.</li>
 <li><b>Available metrics</b> &mdash; <b>Check this structure</b> reports which
 measurements this model supports and where its provenance came from.</li>
-<li><b>View</b> &mdash; <b>Fit View</b>, <b>Rotate</b>, and the two interface
-viewpoints <b>Face on</b> and <b>Open book</b>; shortcuts to the native
-Sequence, Distances, Render/Select by Attribute and Model panels; and <b>Reset
-Appearance</b>.</li>
-<li><b>Sequence colouring</b> &mdash; writes the current per-residue colouring
-as an SCF file and opens it in the ChimeraX Sequence Viewer, where the extent
-of an interface, or a stretch of low confidence, is a shape rather than a
-scatter of highlighted residues. <b>Save SCF file&hellip;</b> keeps the
-file.</li>
+<li><b>View</b> &mdash; <b>Fit View</b> frames the entire selected model and
+<b>Rotate</b> turns the scene. <b>Face on</b> looks along the interface axis. <b>Open book</b>
+moves the partners apart to show both binding faces side by side. Use ChimeraX
+Undo to restore the bound coordinates and camera before taking measurements.
+This card also contains <b>Reset Appearance</b> and shortcuts to native tools.
+If only the 3D view stays frozen after you dismiss all dialogs, check the Log.
+If it says &ldquo;Redrawing graphics is now stopped&rdquo;, revert the display
+setting that triggered the error, then enter <code>graphics restart</code> once.
+If an older MolCompose version reported <code>glUniformBlockBinding</code> under
+Cel and the screen stays frozen, enter <code>select clear</code> and
+<code>molcompose lighting default</code> before saving the session. Quit ChimeraX,
+then reopen the saved session with the updated bundle.</li>
+<li><b>Sequence colouring</b> offers the selected model's available data.
+Choose pLDDT on a prediction or B-factor on an experimental structure.
+Detect an interface to show contact residues and buried area. Import ΔΔG,
+binding-energy contributions or RMSF to show them along the sequence.
+<b>Show in Sequence Viewer</b> opens the colouring. <b>Save SCF file&hellip;</b>
+keeps a copy for each chain.</li>
 </ul>
 
 <h3>Interface</h3>
@@ -61,59 +92,52 @@ file.</li>
 <li><b>Detect interface</b> &mdash; <b>Group A</b> and <b>Group B</b> chain lists
 (multi-selection), the contact criterion (<i>Heavy atoms</i>, <i>C&beta;&ndash;C&beta;
 (Gly: C&alpha;)</i> or <i>VDW overlap</i>) and its cutoff, which defaults to
-heavy atoms at 4.5&nbsp;&Aring;. <b>Characterise Interface</b> runs the whole
-analysis in one pass; <b>Detect Only</b> stops after the residue lists, and
-<b>Scan All Pairs</b> reports every contacting chain pair in the model.</li>
+heavy atoms at 4.5&nbsp;&Aring;. Choosing chains temporarily highlights them
+in the structure. Your existing selection is preserved when the preview ends.
+<b>Characterise Interface</b> calculates the
+metrics and displays the preset selected under <b>Interface figure</b>.
+The default <b>Interface (partners)</b>
+style highlights the two sides of the contact patch in contrasting colours
+and shows selected side chains as sticks. Use <b>Detect Only</b> to identify
+contact residues and keep the model's current colours and representation.
+<b>Scan All Pairs</b> lists contacting chain pairs. Double-click a pair to
+show its figure.</li>
 <li><b>Results</b> &mdash; contacts, interface residues, buried area, predicted
 &Delta;G and K<sub>d</sub>, DockQ against a reference, and the prediction
 confidence measures (pDockQ, pDockQ2, ipTM, ipSAE, LIS, ipLDDT, pTM, mean PAE,
 mean pLDDT). Each tile has a tooltip giving the definition the number was
 measured under. Typed interactions are listed as counts, and interface residues
 by predicted &Delta;&Delta;G where that has been loaded. <b>Copy Results</b>
-puts the lot on the clipboard, and <b>Compare with</b> plus <em>DockQ</em> scores
+copies the rows of the current table. <b>Compare with</b> plus <b>DockQ</b> scores
 the model against an open or browsed reference structure.</li>
-<li><b>Files</b> &mdash; finds a prediction's own confidence files (PAE matrix,
-summary metrics) beside the model, for AlphaFold 3, AlphaFold Server, Boltz-2,
-Protenix, AlphaFold2-Multimer, Chai-1, ColabFold and the AlphaFold DB, or takes
-a path with <b>Choose PAE file&hellip;</b>. <b>Load &Delta;&Delta;G&hellip;</b>
+<li><p><b>Files</b> &mdash; shows which confidence files matched the open
+structure. To supply a file manually, use <b>Choose PAE file&hellip;</b>
+or <b>Choose summary file&hellip;</b>
+and select the file for the current sample. Hover over a filename to see its
+full path, or double-click the filename to copy it. <b>Load &Delta;&Delta;G&hellip;</b>
 reads a predicted mutation scan &mdash; a CSV or TSV carrying a residue
 position, a mutant residue and a value, Pythia's own mask output, or a
 PythiaStudio workbook; other predictors need reshaping into that first, and
 the <a href="../commands/molcompose.html">command page</a> gives the exact
-column names &mdash; after which <b>Colour by &Delta;&Delta;G</b>
-and <b>Colour by &Delta;SASA</b> paint the structure. <b>Load gmx_MMPBSA&hellip;</b>
-reads <code>gmx_MMPBSA</code>'s per-residue decomposition — what each residue
-contributes to binding — and asks which of the file's chains is which of the
-structure's, because GROMACS usually renames them. Its values are negative
-where a residue is favourable, the opposite sign to &Delta;&Delta;G, and it is
-not the interface's &Delta;G: these totals are not comparable with the
-predicted &Delta;G in <b>Results</b>.</p>
-<p><code>gmx_MMPBSA</code> is the program's name, and it writes
-<code>FINAL_DECOMP_MMPBSA.dat</code> whichever solvation model was run — so
-the file name does not say which method produced the numbers. Generalized Born
-is <em>MM/GBSA</em> and Poisson&ndash;Boltzmann is <em>MM/PBSA</em>; they are
-different methods and disagree by several kcal/mol. A run configured for both
-writes the decomposition twice, and MolCompose asks which to read rather than
-taking whichever came first. The colour key and the hot-spot ranking are then
-labelled with the method that was actually used. <b>Load RMSF&hellip;</b> reads
-<code>gmx rmsf -res</code> output — how much each residue moves over the
-trajectory — and asks which chains the file's blocks are, because
-<code>gmx</code> restarts its numbering at each one. Fluctuation is not a
-contribution: a residue that moves a great deal may be a loop nowhere near the
-interface.
-<p><em>MD repairs the structure before it runs, so load the repaired PDB
-rather than the deposited entry</em> — otherwise the residues do not line up.
-RMSF refuses to load when the counts disagree; a decomposition whose residue
-names happen to match would load onto the wrong residues without
-complaining.</p></li>
+column names. <b>Colour by &Delta;&Delta;G</b> displays the imported values.
+<b>Colour by &Delta;SASA</b> shows each residue's buried area at the detected interface.</p>
+<p>Under <b>MD analysis</b>, <b>Import residue energies&hellip;</b> opens a file chooser
+for a per-residue MM/GBSA or MM/PBSA binding energy decomposition from
+<code>gmx_MMPBSA</code>. Map the file's chain IDs to the simulation structure
+and select the solvation model if the file contains both.
+<b>Colour by energy</b> displays each residue's contribution in kcal/mol;
+negative values are favourable. RMSF tables identify residues by chain ID,
+residue number and optional insertion code. For XVG, enter the chain for each
+block in file order. Values are shown in &Aring;.</p></li>
 <li><b>Blocks</b> &mdash; detection divides the complex into four named
 ChimeraX selections (group A and B chains, and the interface residues on each
 side), so they can be selected, recoloured and named in a command.</li>
-<li><b>Interface figure</b> &mdash; <b>Show Interface Figure</b> and
-<b>Hot-spot Figure</b> build the figure, the latter ranking by buried area
-or, once a decomposition is loaded, by contribution to binding, with the group colours, an optional
-semi-transparent interface surface, and a residue-label count that can override
-the preset. <b>H-bonds</b> and <b>Contacts</b> add typed interactions.</li>
+<li><b>Interface figure</b> &mdash; after detection, use <b>Show Interface Figure</b>
+to apply a different preset or update the group colours and residue labels.
+<b>Hot-spot Figure</b> colours residues on both partners by buried area.
+<b>H-bonds</b> and <b>Contacts</b> toggle their respective ChimeraX overlays.
+<b>Show Typed Interactions</b> displays the classified interactions, including
+salt bridges and hydrophobic contacts.</li>
 </ul>
 
 <h3>Export</h3>
@@ -125,7 +149,9 @@ points, so the panel shows what it works out as at the dpi chosen above — a
 figure printed at one column needs a larger number than the same figure across
 two. <b>Export Image</b> writes PNG or TIFF with the resolution
 stamped into the file, optionally with the ChimeraX session (.cxs) and the
-command recipe (.cxc) beside it.</li>
+command recipe (.cxc) beside it. The suggested filename uses the last
+appearance applied to the selected model. <b>Reveal Last Export</b> locates
+the saved image.</li>
 <li><b>Interface report</b> &mdash; <b>Write Report&hellip;</b> produces one
 file with the full characterisation: geometry, typed interactions, buried area,
 predicted &Delta;G/K<sub>d</sub>, confidence, an auto-written Methods
@@ -133,32 +159,26 @@ paragraph, and the command recipe.</li>
 </ul>
 
 <h3>Agent</h3>
-<p>The Agent tab exposes the same validated commands to an AI agent in two
-ways. Both need the bridge started from that tab
-(<code>remotecontrol rest</code>) and the <code>molcompose-mcp</code> server
-installed (<code>pip install molcompose-mcp</code>).</p>
+<p>The Agent tab connects a local agent CLI or an external MCP client to
+the current ChimeraX session through <code>molcompose-mcp</code> and the
+ChimeraX REST bridge.</p>
 <ul>
-<li><b>Ask in this window</b> &mdash; appears when an agent CLI
-(<code>claude</code> or <code>codex</code>) is found on your PATH, or when you
-point the panel at one. It runs <i>your</i> already-signed-in CLI as a
-subprocess and points it at this session, so everything stays in one window.
-MolCompose never embeds a language model and never stores an API key; the
-command it runs is printed in the chat log, and so is every MolCompose command
-the turn issued.</li>
+<li><b>Ask in this window</b> &mdash; choose an installed, signed-in agent
+CLI. If ChimeraX cannot find its executable, choose it with <b>Browse&hellip;</b>.
+The panel starts the bridge when you first send a message. <b>Run details</b>
+shows the agent command and its output.</li>
 <li><b>Use your own client</b> &mdash; register the MCP server in Claude Code,
 Claude Desktop, Codex, Cursor or any other MCP client. MCP is an open protocol,
 so this is not tied to one vendor, and a command-line client is enough.
-<b>Setup prompt &mdash; hand the setup to an agent</b> folds open a paragraph written for an agent rather than for
-you: paste it into any MCP-capable client that can run commands and it will do
-the installation, the registration and a first analysis to check the result. It
-names the port the bridge is actually on, so it stays right when ChimeraX is
-listening somewhere other than 3000.</li>
+Start the bridge here, then use <b>Copy setup prompt</b> to copy the
+instructions into your client. They cover installing or locating
+<code>molcompose-mcp</code>, registering it with the port ChimeraX reports,
+and verifying the connection with <code>inspect_session</code>.</li>
 </ul>
 <p>An agent reaches MolCompose through the same validated, logged commands as
 the buttons in this panel, plus a small allow-list of display-only native
-commands, and the panel reports the operations it verified rather than the
-agent's account of them. Every figure it exports carries the full command
-recipe and an agent-provenance record.</p>
+commands. The panel lists the operations it verified. An agent export writes
+a provenance JSON file alongside the image and can also save the command recipe.</p>
 <p>While the bridge is running, ChimeraX accepts commands on 127.0.0.1 without
 authentication &mdash; from the agent and from anything else on this computer.
 That is a property of ChimeraX's REST control rather than of MolCompose, and
@@ -169,25 +189,19 @@ it.</p>
 <ol>
 <li><code>open 1brs</code></li>
 <li>Pick the model in <b>Structure</b>, on the <b>Compose</b> tab.</li>
-<li>Apply <b>Cartoon (chain colours)</b>.</li>
 <li>On the <b>Interface</b> tab, select chain A in <b>Group A</b> and chain D
 in <b>Group B</b>, then <b>Characterise Interface</b>.</li>
-<li>Read the numbers in <b>Results</b>, then <b>Show Interface Figure</b> and
-adjust the camera with normal ChimeraX mouse controls if desired.</li>
+<li>Read the measurements in <b>Results</b> and inspect the highlighted
+interface in the graphics window. With the default ChimeraX mouse bindings,
+drag there with the left button to rotate or the middle button to translate.</li>
 <li>On the <b>Export</b> tab, set the print size and <b>Export Image</b>
 &mdash; optionally with the session and the command recipe.</li>
 </ol>
 
-<h2>Whose methods these are</h2>
-
-<p>Almost nothing here is MolCompose's own idea. Every number below is somebody
-else's published method, and reading it correctly means knowing which one and
-under what assumptions. MolCompose's contribution is that they are computed on
-one interface, under criteria it states, and recorded so the result can be
-replayed.</p>
+<h2>Methods and interpretation</h2>
 
 <table border="1" cellpadding="4" cellspacing="0">
-<tr><th>What the panel shows</th><th>Whose method, and what it assumes</th></tr>
+<tr><th>Panel result</th><th>Method and assumptions</th></tr>
 
 <tr><td>Interface residues, contacts</td>
 <td>Geometry, computed here. A residue is at the interface when it meets the
@@ -206,19 +220,20 @@ slightly from that server's.</td></tr>
 <td><em>PRODIGY</em>'s IC-NIS model (Vangone &amp; Bonvin 2015; Xue <i>et al.</i>
 2016): a linear fit over contact counts binned by residue polarity, at a fixed
 5.5&nbsp;&Aring; contact shell independent of the cutoff used for display. It
-is an empirical estimate on a single conformation — the softest number the
-panel reports — and it was fitted on rigid-body complexes.</td></tr>
+is an empirical estimate from a single conformation, fitted on rigid-body
+complexes.</td></tr>
 
 <tr><td>Typed interactions</td>
 <td>Salt bridge, hydrophobic, &pi;-stacking, cation&ndash;&pi; and disulfide,
 detected with distance and geometry criteria following <em>PLIP</em> (Adasme
-<i>et al.</i> 2021). Each type's threshold is a command keyword, so a figure
-can state what it drew.</td></tr>
+<i>et al.</i> 2021). The <a href="../commands/molcompose.html#interactions">interactions
+command</a> lists the adjustable distance thresholds.</td></tr>
 
 <tr><td>DockQ, and its CAPRI class</td>
 <td><em>DockQ</em> (Mirabello &amp; Wallner 2024). Requires a reference
-structure, and is only meaningful when the chain mapping between model and
-reference is right — which is why the panel makes you choose it.</td></tr>
+structure. The panel pairs the interface chains by chain ID. If the
+corresponding IDs differ, use <code>molcompose dockq</code> with an explicit
+<code>chainMap</code>.</td></tr>
 
 <tr><td>pLDDT, PAE</td>
 <td>AlphaFold's own per-residue confidence and predicted aligned error (Jumper
@@ -243,13 +258,16 @@ them. <em>Pythia</em> and <em>PythiaStudio</em> output is read directly, anythin
 else through a generic table. Positive means a substitution is destabilising.
 </td></tr>
 
-<tr><td>MM/PBSA per-residue contribution</td>
-<td><em>gmx_MMPBSA</em>'s decomposition, computed by you over an MD trajectory
-and read here. Negative means a residue contributes favourably — the opposite
-sign to &Delta;&Delta;G. Absolute MM/PBSA binding energies are not reliable:
-they carry no entropy term and move with the internal dielectric and the salt
-model, so the defensible use is relative, within one system or between systems
-computed identically.</td></tr>
+<tr><td>MM/GBSA and MM/PBSA per-residue contributions</td>
+<td>Binding-energy contributions from a <em>gmx_MMPBSA</em> decomposition.
+A negative value indicates a favourable contribution in the chosen solvation
+model. Compare residues within a run, or across runs computed with the same
+method and settings.</td></tr>
+
+<tr><td>Per-residue RMSF</td>
+<td>Root-mean-square fluctuation from the supplied trajectory analysis.
+Values are displayed in &Aring;. A larger value indicates greater positional
+fluctuation over the analysed frames.</td></tr>
 
 <tr><td>Colour scales</td>
 <td>ColorBrewer's diverging and sequential ramps. The AlphaFold confidence

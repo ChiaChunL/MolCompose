@@ -10,6 +10,19 @@ from .model_context import ModelRef
 SCENE_BACKGROUND = "set bgColor white"
 
 
+def paint_residue_groups(session, groups, scheme):
+    """Colour the atoms, ribbons and surface patches of exact residue objects."""
+    from chimerax.atomic import Residues
+    from chimerax.core.colors import Color
+    from chimerax.core.objects import Objects
+    from chimerax.std_commands.color import color
+
+    with session.undo.aggregate(f"colour by {scheme}"):
+        for hex_color, residues in groups.items():
+            objects = Objects(atoms=Residues(residues).atoms)
+            color(session, objects, color=Color(hex_color), target="acs")
+
+
 def scene_commands(preset: Preset, image_width: int | None = None) -> tuple[str, ...]:
     """The global scene setup for a preset: background, lighting, outlines.
 
@@ -171,7 +184,7 @@ def _number_ranges(numbers: list[int]) -> str:
     return ",".join(parts)
 
 
-def compact_residue_spec(residues) -> str:
+def compact_residue_spec(residues, *, use_ranges=True) -> str:
     """Compact per-chain atomspec for a set of residues.
 
     A naive ``spec1|spec2|...`` union over hundreds of residues overflows the
@@ -193,7 +206,8 @@ def compact_residue_spec(residues) -> str:
         coded = [f"{key.number}{key.insertion_code}" for key in keys if key.insertion_code]
         pieces = []
         if plain:
-            pieces.append(_number_ranges(sorted(set(plain))))
+            numbers = sorted(set(plain))
+            pieces.append(_number_ranges(numbers) if use_ranges else ",".join(map(str, numbers)))
         pieces.extend(coded)
         parts.append(f"{model_id}/{chain_id}:{','.join(pieces)}")
     return "|".join(parts)

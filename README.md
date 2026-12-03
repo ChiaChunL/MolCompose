@@ -44,7 +44,7 @@ Log. Metrics that cannot be calculated or mapped remain unavailable.
 
 ## 📦 Installation
 
-These instructions cover bundle **0.1.3** and MCP **0.1.2**.
+These instructions cover bundle **0.1.4** and MCP **0.1.2**.
 Tested on macOS with ChimeraX 1.12. The separate MCP process requires Python
 3.11 or later.
 

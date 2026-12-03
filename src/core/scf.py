@@ -12,7 +12,7 @@ The format, as ChimeraX's own parser accepts it
     pos1 pos2 seq1 seq2 r g b        # seven integers: a run of columns
     pos seq r g b                    # five: one column
 
-* `pos` are **alignment column numbers**, 1-based and inclusive — *not* PDB
+* `pos` are **alignment column indices**, zero-based and inclusive — *not* PDB
   residue numbers. Getting that wrong is the failure this module's caller has
   to avoid; see `sequence.chain_columns`.
 * `seq` numbers sequences within the alignment, 1-based; 0 means every
@@ -88,7 +88,9 @@ def scf_text(
     lines = [f"# {line}" for line in header]
     for first, last, colour, label in runs(entries):
         red, green, blue = rgb255(colour)
-        line = (f"{first} {last} {sequence_index} {sequence_index} "
+        # Callers use displayed (one-based) columns. SCF uses zero-based
+        # column offsets and one-based sequence numbers in the same row.
+        line = (f"{first - 1} {last - 1} {sequence_index} {sequence_index} "
                 f"{red} {green} {blue}")
         lines.append(f"{line}  # {label}" if label else line)
     return "\n".join(lines) + "\n"

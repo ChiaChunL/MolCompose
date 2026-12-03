@@ -31,6 +31,8 @@ ARGUMENTS = {
     "chain": "A",
     "chains": ["A"],
     "preset": "cartoon-clean",
+    "scheme": "secondary",
+    "mode": "cel",
     "criterion": "contact",
     "cutoff": 4.5,
     "path": "/tmp/molcompose-test-input.json",
@@ -120,6 +122,15 @@ def test_create_server_takes_the_source_by_keyword():
     parameters = inspect.signature(server_module.create_server).parameters
     assert "source" in parameters
     assert parameters["source"].default == "agent"
+
+
+def test_expert_colour_for_the_detected_interface(stub_client):
+    app = server_module.create_server("http://127.0.0.1:65500", profile="expert", launch=False)
+    asyncio.run(app.call_tool("color_structure", {
+        "scheme": "secondary", "scope": "interface", "model": "#2",
+    }))
+    commands = [command for client in stub_client for command in client.commands]
+    assert "molcompose color by secondary model #2 scope interface" in commands
 
 
 def test_every_preset_the_tool_accepts_is_named_in_its_description(stub_client):

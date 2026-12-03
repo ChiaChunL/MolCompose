@@ -3,12 +3,25 @@ import json
 import numpy as np
 import pytest
 
-from src.core.pae import d0_array, ipsae_scores, load_pae_matrix, ptm_term
+from src.core.pae import d0_array, ipsae_scores, load_pae_matrix, pair_scores, ptm_term
 
 
 def test_ptm_term_matches_reference_formula():
     assert ptm_term(4.0, 1.0) == pytest.approx(1.0 / 17.0)
     assert ptm_term(0.0, 2.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("extension", ["json", "npz"])
+def test_renamed_pae_still_identifies_its_sample_when_metadata_is_present(tmp_path, extension):
+    path = tmp_path / f"manually chosen.{extension}"
+    values = [[0, 3], [5, 0]]
+    if extension == "npz":
+        np.savez(path, pae=values, sample_index=10)
+    else:
+        path.write_text(json.dumps({"token_pair_pae": values, "sample_index": 10}))
+    with pytest.raises(ValueError, match="declares sample_index=10,.*identifies sample 1$"):
+        load_pae_matrix(path, model_stem="fold_sample_1")
+    assert np.array_equal(load_pae_matrix(path, model_stem="fold_sample_10"), values)
 
 
 def test_d0_clamps_small_counts_to_one():
@@ -84,8 +97,6 @@ def test_lis_averages_scaled_low_pae_values():
 
 
 def test_pair_scores_bundle_ipsae_pdockq2_and_lis():
-    from src.core.pae import pair_scores
-
     chains = ["A", "A", "B", "B"]
     pae = np.full((4, 4), 30.0)
     pae[0, 2] = pae[2, 0] = 3.0
@@ -101,7 +112,33 @@ def test_pair_scores_bundle_ipsae_pdockq2_and_lis():
 
 
 def test_pair_scores_reject_mismatched_inputs():
-    from src.core.pae import pair_scores
-
     with pytest.raises(ValueError, match="same residues"):
         pair_scores(np.zeros((3, 3)), ["A", "B"], [(0, 0, 0)] * 3, [90.0] * 3)
+
+
+@pytest.mark.parametrize("values", [
+    np.array(3.), np.empty((0, 0)), np.zeros((2, 3)), np.array([[np.nan]]),
+    np.array([[np.inf]]), np.array([[-1.]]), np.array([[1+2j]]),
+])
+def test_reject_bad_pae_before_scoring(tmp_path, values):
+    path = tmp_path / "job_pae_sample_1.npz"
+    np.savez(path, pae=values)
+    with pytest.raises(ValueError, match=r"job_pae_sample_1.*PAE"):
+        load_pae_matrix(path)
+    with pytest.raises(ValueError, match="PAE"):
+        pair_scores(values, ["A", "B"], [(0, 0, 0)] * 2, [90] * 2)
+
+
+def test_corrupt_npz_reports_the_confidence_filename(tmp_path):
+    path = tmp_path / "partial.npz"
+    np.savez_compressed(path, pae=np.eye(2))
+    path.write_bytes(path.read_bytes()[:-20])
+    with pytest.raises(ValueError, match=r"partial\.npz"):
+        load_pae_matrix(path)
+
+
+def test_pair_scores_retain_direction_when_structure_chain_order_is_reversed():
+    scores = pair_scores([[0, 2], [7, 0]], ["D", "A"], [(0, 0, 0)] * 2, [90, 90])
+    assert set(scores) == {"A-D"}
+    assert scores["A-D"]["asym_ab"] == pytest.approx(ptm_term(7, 1))
+    assert scores["A-D"]["asym_ba"] == pytest.approx(ptm_term(2, 1))
