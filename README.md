@@ -208,8 +208,6 @@ If you use MolCompose in your research, please cite:
 > Protein Interfaces. *J. Chem. Inf. Model.* **2026**.
 > DOI: [10.1021/acs.jcim.6c03759](https://doi.org/10.1021/acs.jcim.6c03759).
 
-Volume, issue, and page numbers will be added when assigned.
-
 <details>
 <summary>BibTeX</summary>
 
