@@ -124,7 +124,7 @@ def test_root_readme_decorations_preserve_section_links():
     assert "python -m pip install --upgrade molcompose-mcp" in text
     for document in (text, MCP_README.read_text(encoding="utf-8")):
         assert "#this-checkout" not in document
-    assert "A manuscript describing MolCompose has been submitted." in text
+    assert "https://doi.org/10.1021/acs.jcim.6c03759" in text
 
 
 def test_mcp_copyable_configuration_matches_the_cli_parser(monkeypatch, capsys):

@@ -201,4 +201,30 @@ Third-party case data retain their original terms; see the case
 
 ## 📄 Citation
 
-A manuscript describing MolCompose has been submitted.
+If you use MolCompose in your research, please cite:
+
+> Li, J.; Zhang, S.; Yin, Z.; Shi, W.; Hou, Z.; Zhang, Z.
+> MolCompose: An Agent-Ready UCSF ChimeraX Plug-In for Composable Analysis of
+> Protein Interfaces. *J. Chem. Inf. Model.* **2026**.
+> DOI: [10.1021/acs.jcim.6c03759](https://doi.org/10.1021/acs.jcim.6c03759).
+
+Volume, issue, and page numbers will be added when assigned.
+
+<details>
+<summary>BibTeX</summary>
+
+```bibtex
+@article{Li2026MolCompose,
+  author  = {Li, Jiajun and Zhang, Shaoke and Yin, Zhongtao and Shi, Wenyu
+             and Hou, Zhuocheng and Zhang, Ziding},
+  title   = {{MolCompose}: An Agent-Ready {UCSF ChimeraX} Plug-In for
+             Composable Analysis of Protein Interfaces},
+  journal = {Journal of Chemical Information and Modeling},
+  year    = {2026},
+  doi     = {10.1021/acs.jcim.6c03759},
+  url     = {https://doi.org/10.1021/acs.jcim.6c03759},
+  note    = {Published online December 28, 2026}
+}
+```
+
+</details>
